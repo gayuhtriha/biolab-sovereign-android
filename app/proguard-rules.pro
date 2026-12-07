@@ -1,0 +1,4 @@
+-keepattributes *Annotation*,InnerClasses,EnclosingMethod,Signature
+-keep class id.gayuh.biolab.data.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
