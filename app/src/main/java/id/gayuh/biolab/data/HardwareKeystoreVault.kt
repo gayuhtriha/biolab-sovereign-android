@@ -9,7 +9,7 @@ import javax.crypto.spec.SecretKeySpec
 
 /**
  * Hardware-backed Android Keystore AES-256-GCM credential vault, HMAC-SHA256 signer,
- * and persistent 24-hour AI token telemetry store.
+ * accurate per-model token & USD cost tracker, preferred AI model selector, and Neural TTS settings.
  */
 class HardwareKeystoreVault(context: Context) {
 
@@ -61,6 +61,21 @@ class HardwareKeystoreVault(context: Context) {
         get() = prefs.getString(KEY_HMAC_SECRET, "")?.trim() ?: ""
         set(value) = prefs.edit().putString(KEY_HMAC_SECRET, value.trim()).apply()
 
+    // Optional locally cached encrypted provider keys (allows <350ms direct SSE fast-lane if filled!)
+    fun getLocalProviderKey(provider: String): String =
+        prefs.getString("local_api_key_${provider.lowercase()}", "")?.trim() ?: ""
+
+    fun setLocalProviderKey(provider: String, apiKey: String) {
+        prefs.edit().putString("local_api_key_${provider.lowercase()}", apiKey.trim()).apply()
+    }
+
+    /**
+     * Preferred Frontier Model ID ("gemini-2.5-flash" default for instant low-latency response without 404 fallback!)
+     */
+    var preferredModelId: String
+        get() = prefs.getString(KEY_PREFERRED_MODEL, "gemini-2.5-flash") ?: "gemini-2.5-flash"
+        set(value) = prefs.edit().putString(KEY_PREFERRED_MODEL, value).apply()
+
     var sleepNeedHours: Double
         get() = prefs.getFloat(KEY_SLEEP_NEED, 7.5f).toDouble()
         set(value) = prefs.edit().putFloat(KEY_SLEEP_NEED, value.toFloat()).apply()
@@ -69,17 +84,78 @@ class HardwareKeystoreVault(context: Context) {
         get() = prefs.getInt(KEY_DND_THRESHOLD, 60)
         set(value) = prefs.edit().putInt(KEY_DND_THRESHOLD, value).apply()
 
+    var unhingedFreeAiMode: Boolean
+        get() = prefs.getBoolean(KEY_UNHINGED_FREE_AI, true)
+        set(value) = prefs.edit().putBoolean(KEY_UNHINGED_FREE_AI, value).apply()
+
+    var hasEverSyncedLiveGarmin: Boolean
+        get() = prefs.getBoolean(KEY_EVER_SYNCED_LIVE, false)
+        set(value) = prefs.edit().putBoolean(KEY_EVER_SYNCED_LIVE, value).apply()
+
+    var lastSyncedDataDate: String
+        get() = prefs.getString(KEY_LAST_DATA_DATE, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_LAST_DATA_DATE, value).apply()
+
+    var lastSyncTimestampWib: String
+        get() = prefs.getString(KEY_LAST_SYNC_WIB, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_LAST_SYNC_WIB, value).apply()
+
+    var lastKnownSyncId: Int
+        get() = prefs.getInt(KEY_LAST_SYNC_ID, 0)
+        set(value) = prefs.edit().putInt(KEY_LAST_SYNC_ID, value).apply()
+
+    var ttsVoiceName: String
+        get() = prefs.getString(KEY_TTS_VOICE, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_TTS_VOICE, value).apply()
+
+    var ttsSpeechRate: Float
+        get() = prefs.getFloat(KEY_TTS_RATE, 1.05f).coerceIn(0.65f, 1.75f)
+        set(value) = prefs.edit().putFloat(KEY_TTS_RATE, value.coerceIn(0.65f, 1.75f)).apply()
+
+    var ttsPitch: Float
+        get() = prefs.getFloat(KEY_TTS_PITCH, 1.0f).coerceIn(0.75f, 1.30f)
+        set(value) = prefs.edit().putFloat(KEY_TTS_PITCH, value.coerceIn(0.75f, 1.30f)).apply()
+
+    // Fresh v1.5 honest token & USD cost accumulators (resets earlier inflated v1.4 numbers to 0!)
     var total24hPromptTokens: Int
-        get() = prefs.getInt(KEY_PROMPT_TOKENS_24H, 14820)
-        set(value) = prefs.edit().putInt(KEY_PROMPT_TOKENS_24H, value).apply()
+        get() = prefs.getInt(KEY_PROMPT_TOKENS_V15, 0)
+        set(value) = prefs.edit().putInt(KEY_PROMPT_TOKENS_V15, value).apply()
 
     var total24hCompletionTokens: Int
-        get() = prefs.getInt(KEY_COMPLETION_TOKENS_24H, 5390)
-        set(value) = prefs.edit().putInt(KEY_COMPLETION_TOKENS_24H, value).apply()
+        get() = prefs.getInt(KEY_COMPLETION_TOKENS_V15, 0)
+        set(value) = prefs.edit().putInt(KEY_COMPLETION_TOKENS_V15, value).apply()
 
-    fun recordTurnTokens(promptTokens: Int, completionTokens: Int) {
-        total24hPromptTokens = (total24hPromptTokens + promptTokens).coerceAtLeast(0)
-        total24hCompletionTokens = (total24hCompletionTokens + completionTokens).coerceAtLeast(0)
+    var totalCumulativeCostUsdMicros: Long
+        get() = prefs.getLong(KEY_COST_USD_MICROS_V15, 0L)
+        set(value) = prefs.edit().putLong(KEY_COST_USD_MICROS_V15, value).apply()
+
+    fun getProviderTotalTokens(provider: String): Int =
+        prefs.getInt("prov_tok_v15_${provider.lowercase()}", 0)
+
+    fun recordAccurateTurnUsage(modelId: String, promptTokens: Int, completionTokens: Int) {
+        val pClean = promptTokens.coerceAtLeast(0)
+        val cClean = completionTokens.coerceAtLeast(0)
+        total24hPromptTokens = (total24hPromptTokens + pClean).coerceAtLeast(0)
+        total24hCompletionTokens = (total24hCompletionTokens + cClean).coerceAtLeast(0)
+
+        val usd = AiTextCleaner.computeModelCostUsd(modelId, pClean, cClean)
+        val micros = (usd * 1_000_000.0).toLong().coerceAtLeast(0L)
+        totalCumulativeCostUsdMicros += micros
+
+        val prov = AiTextCleaner.providerOfModel(modelId)
+        val prevProv = getProviderTotalTokens(prov)
+        prefs.edit().putInt("prov_tok_v15_$prov", prevProv + pClean + cClean).apply()
+    }
+
+    fun resetAllTokenAndCostCounters() {
+        val ed = prefs.edit()
+            .putInt(KEY_PROMPT_TOKENS_V15, 0)
+            .putInt(KEY_COMPLETION_TOKENS_V15, 0)
+            .putLong(KEY_COST_USD_MICROS_V15, 0L)
+        listOf("gemini", "claude", "openai", "cloudflare_free", "other").forEach { p ->
+            ed.putInt("prov_tok_v15_$p", 0)
+        }
+        ed.apply()
     }
 
     fun hasAuthCredentials(): Boolean {
@@ -93,7 +169,10 @@ class HardwareKeystoreVault(context: Context) {
         val keySpec = SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256")
         mac.init(keySpec)
         val payload = "$timestampMs.$rawBody".toByteArray(Charsets.UTF_8)
-        return mac.doFinal(payload).joinToString("") { "%02x".format(it) }
+        return mac.doFinal(payload).joinToString("") { byte ->
+            val v = byte.toInt() and 0xFF
+            v.toString(16).padStart(2, '0')
+        }
     }
 
     fun buildWebSocketUrl(): String {
@@ -101,14 +180,14 @@ class HardwareKeystoreVault(context: Context) {
             .replaceFirst("^https://".toRegex(), "wss://")
             .replaceFirst("^http://".toRegex(), "ws://")
         return when {
-            biolabSyncToken.isNotEmpty() ->
-                "$wsBase/v1/biolab-live?token=${java.net.URLEncoder.encode(biolabSyncToken, "UTF-8")}"
             deviceHmacSecret.isNotEmpty() -> {
                 val ts = System.currentTimeMillis()
                 val sig = signHmacSha256(ts, "")
                 "$wsBase/v1/biolab-live?ts=$ts&sig=$sig"
             }
-            else -> "$wsBase/v1/biolab-live"
+            biolabSyncToken.isNotEmpty() ->
+                "$wsBase/v1/biolab-live?token=${java.net.URLEncoder.encode(biolabSyncToken, "UTF-8")}"
+            else -> ""
         }
     }
 
@@ -120,9 +199,19 @@ class HardwareKeystoreVault(context: Context) {
         private const val KEY_GITHUB_REPO = "github_repo_slug"
         private const val KEY_BIOLAB_TOKEN = "biolab_sync_token"
         private const val KEY_HMAC_SECRET = "device_hmac_secret"
+        private const val KEY_PREFERRED_MODEL = "preferred_frontier_model_v15"
         private const val KEY_SLEEP_NEED = "sleep_need_hours"
         private const val KEY_DND_THRESHOLD = "auto_dnd_threshold"
-        private const val KEY_PROMPT_TOKENS_24H = "prompt_tokens_24h"
-        private const val KEY_COMPLETION_TOKENS_24H = "completion_tokens_24h"
+        private const val KEY_UNHINGED_FREE_AI = "unhinged_free_ai_mode"
+        private const val KEY_EVER_SYNCED_LIVE = "ever_synced_live_garmin"
+        private const val KEY_LAST_DATA_DATE = "last_synced_data_date"
+        private const val KEY_LAST_SYNC_WIB = "last_sync_timestamp_wib"
+        private const val KEY_LAST_SYNC_ID = "last_known_sync_id"
+        private const val KEY_TTS_VOICE = "tts_voice_name"
+        private const val KEY_TTS_RATE = "tts_speech_rate"
+        private const val KEY_TTS_PITCH = "tts_pitch"
+        private const val KEY_PROMPT_TOKENS_V15 = "prompt_tokens_v15"
+        private const val KEY_COMPLETION_TOKENS_V15 = "completion_tokens_v15"
+        private const val KEY_COST_USD_MICROS_V15 = "cost_usd_micros_v15"
     }
 }

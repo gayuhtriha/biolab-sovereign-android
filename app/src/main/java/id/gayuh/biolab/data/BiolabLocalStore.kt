@@ -6,17 +6,23 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 /**
- * Offline-First Native C++ SQLite WAL Store on POCO F6.
- * Stores years of Garmin Forerunner 965 daily rows, workouts, journal events, N=1 compliance, and Lab MCU panels.
+ * 100% Zero-Dummy Native SQLite WAL Store (DB v5):
+ * - Seeds ZERO fake biometric rows, ZERO fake sport sessions, ZERO fake journal timeline items, and ZERO fake Lab/MCU markers!
+ * - On upgrade to DB v5 (and on startup), actively purges ALL legacy v1.0-v1.4 seeded dummy rows so existing installs are immediately clean!
  */
 class BiolabLocalStore(context: Context) :
-    SQLiteOpenHelper(context, "biolab_sovereign_wal.db", null, 3) {
+    SQLiteOpenHelper(context, "biolab_sovereign_wal.db", null, 5) {
 
     init {
         setWriteAheadLoggingEnabled(true)
+        purgeAllLegacyDummyRows()
     }
 
     override fun onCreate(db: SQLiteDatabase) {
+        createTables(db)
+    }
+
+    private fun createTables(db: SQLiteDatabase) {
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS daily_metrics (
@@ -34,7 +40,40 @@ class BiolabLocalStore(context: Context) :
                 steps INTEGER NOT NULL,
                 trimp REAL NOT NULL,
                 screen_off_wib TEXT,
-                excluded INTEGER NOT NULL DEFAULT 0
+                excluded INTEGER NOT NULL DEFAULT 0,
+                is_sample INTEGER NOT NULL DEFAULT 0,
+                off_wrist_sleep INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS sport_sessions_live (
+                id TEXT PRIMARY KEY,
+                sort_ts TEXT NOT NULL,
+                date_label TEXT NOT NULL,
+                start_wib TEXT NOT NULL,
+                category TEXT NOT NULL,
+                badge TEXT NOT NULL,
+                title TEXT NOT NULL,
+                duration_min REAL NOT NULL,
+                distance_km REAL,
+                pace_str TEXT,
+                avg_hr INTEGER NOT NULL,
+                max_hr INTEGER NOT NULL,
+                avg_cadence INTEGER,
+                avg_power INTEGER,
+                elev_m INTEGER,
+                calories INTEGER,
+                aerobic_te REAL,
+                anaerobic_te REAL,
+                trimp REAL NOT NULL,
+                z1 INTEGER NOT NULL,
+                z2 INTEGER NOT NULL,
+                z3 INTEGER NOT NULL,
+                z4 INTEGER NOT NULL,
+                z5 INTEGER NOT NULL
             )
             """.trimIndent()
         )
@@ -47,7 +86,8 @@ class BiolabLocalStore(context: Context) :
                 category TEXT NOT NULL,
                 note TEXT NOT NULL,
                 exclude_baseline INTEGER NOT NULL DEFAULT 0,
-                auto_detected INTEGER NOT NULL DEFAULT 0
+                auto_detected INTEGER NOT NULL DEFAULT 0,
+                is_cloud INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -61,50 +101,58 @@ class BiolabLocalStore(context: Context) :
                 value_text TEXT NOT NULL,
                 ref_range TEXT NOT NULL,
                 norm_pct INTEGER NOT NULL,
-                tone TEXT NOT NULL
+                tone TEXT NOT NULL,
+                is_cloud INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
-
-        seedInitialSovereignDataset(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        onCreate(db)
+        createTables(db)
+        runCatching { db.execSQL("ALTER TABLE daily_metrics ADD COLUMN is_sample INTEGER NOT NULL DEFAULT 0") }
+        runCatching { db.execSQL("ALTER TABLE daily_metrics ADD COLUMN off_wrist_sleep INTEGER NOT NULL DEFAULT 0") }
+        runCatching { db.execSQL("ALTER TABLE journal_events ADD COLUMN is_cloud INTEGER NOT NULL DEFAULT 0") }
+        runCatching { db.execSQL("ALTER TABLE lab_markers ADD COLUMN is_cloud INTEGER NOT NULL DEFAULT 0") }
+        purgeDummyRowsInternal(db)
     }
 
-    private fun seedInitialSovereignDataset(db: SQLiteDatabase) {
-        val sampleDays = listOf(
-            DailyBiometricRow("2026-11-24", 80, 57.0, 55, 6.9, 79, 92, 95, 82, 27, 14.1, 8120, 40.0, "22:50"),
-            DailyBiometricRow("2026-11-25", 82, 59.0, 54, 7.3, 82, 98, 102, 85, 26, 14.0, 9340, 68.0, "22:38"),
-            DailyBiometricRow("2026-11-26", 81, 58.0, 54, 7.1, 80, 94, 98, 84, 26, 13.9, 8650, 25.0, "22:44"),
-            DailyBiometricRow("2026-11-27", 84, 61.0, 53, 7.5, 84, 104, 106, 88, 25, 13.8, 10420, 82.0, "22:30"),
-            DailyBiometricRow("2026-11-28", 83, 60.0, 54, 7.2, 81, 96, 100, 86, 26, 13.9, 8910, 44.0, "22:41"),
-            DailyBiometricRow("2026-11-29", 77, 56.0, 55, 6.6, 75, 84, 88, 79, 29, 14.3, 11200, 90.0, "23:18"),
-            DailyBiometricRow("2026-11-30", 83, 60.0, 54, 7.4, 83, 101, 104, 87, 25, 13.9, 7240, 20.0, "22:29"),
-            DailyBiometricRow("2026-12-01", 84, 61.0, 53, 7.5, 84, 103, 105, 88, 25, 13.8, 8890, 62.0, "22:32"),
-            DailyBiometricRow("2026-12-02", 85, 62.0, 53, 7.6, 84, 105, 108, 89, 24, 13.8, 9760, 75.0, "22:28", true),
-            DailyBiometricRow("2026-12-03", 82, 60.0, 54, 7.1, 81, 99, 101, 85, 26, 14.0, 8410, 90.0, "22:40"),
-            DailyBiometricRow("2026-12-04", 86, 63.0, 53, 7.5, 85, 108, 108, 90, 24, 13.7, 10180, 46.0, "22:26"),
-            DailyBiometricRow("2026-12-05", 85, 61.0, 53, 7.3, 83, 104, 104, 88, 25, 13.8, 9120, 82.0, "22:45"),
-            DailyBiometricRow("2026-12-06", 87, 63.0, 53, 7.6, 85, 109, 109, 90, 24, 13.8, 10450, 38.0, "22:31"),
-            DailyBiometricRow("2026-12-07", 88, 64.0, 53, 7.7, 85, 110, 110, 91, 24, 13.8, 9640, 74.0, "22:34")
-        )
-        for (d in sampleDays) {
-            insertDayInternal(db, d)
+    /**
+     * Permanently removes any previously seeded dummy rows from v1.0-v1.4 SQLite installations!
+     */
+    fun purgeAllLegacyDummyRows() {
+        runCatching {
+            purgeDummyRowsInternal(writableDatabase)
         }
-
-        insertJournalInternal(db, "2026-12-07", "Sensor Layar Android", "Layar POCO F6 terkunci pukul 22.34 WIB -> Latensi tidur 11 mnt", false, true)
-        insertJournalInternal(db, "2026-12-07", "Kafein sore", "Stop kopi pukul 13.45 WIB (Uji Mandiri N=1 Hari 5/7)", false, false)
-        insertJournalInternal(db, "2026-12-05", "Tenis malam", "Sesi tenis 75 menit selesai 20.45 WIB + elektrolit penuh", false, false)
-
-        insertLabInternal(db, "2026-12-01", "HbA1c Metabolik", "5,1 %", "Rujukan 4,0–5,6 % · Sebelumnya 5,2 % (-0,1)", 62, SemanticTone.RECOVERY)
-        insertLabInternal(db, "2026-12-01", "Kolesterol HDL", "58 mg/dL", "Rujukan > 40 mg/dL · Sebelumnya 55 (+3)", 74, SemanticTone.RECOVERY)
-        insertLabInternal(db, "2026-12-01", "hs-CRP Inflamasi", "0,6 mg/L", "Rujukan < 1,0 mg/L (Inflamasi Minim)", 38, SemanticTone.RECOVERY)
-        insertLabInternal(db, "2026-12-01", "Vitamin D 25-OH", "34 ng/mL", "Rujukan 30–100 ng/mL (Target Atlet 55)", 44, SemanticTone.CONTEXT)
     }
 
-    private fun insertDayInternal(db: SQLiteDatabase, d: DailyBiometricRow) {
+    private fun purgeDummyRowsInternal(db: SQLiteDatabase) {
+        runCatching {
+            db.execSQL("DELETE FROM daily_metrics WHERE is_sample = 1")
+            db.execSQL(
+                """
+                DELETE FROM lab_markers
+                WHERE date = '2026-12-01'
+                  AND parameter IN ('HbA1c Metabolik', 'Kolesterol HDL', 'hs-CRP Inflamasi', 'Vitamin D 25-OH')
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                DELETE FROM journal_events
+                WHERE category = 'Sensor Layar Android'
+                   OR note LIKE '%Uji Mandiri N=1 Hari%'
+                   OR note LIKE '%Latensi tidur 11 mnt%'
+                   OR note LIKE '%Stop kopi pukul 13.45 WIB%'
+                """.trimIndent()
+            )
+        }
+    }
+
+    fun purgeSampleDaysBeforeLiveSync() {
+        purgeAllLegacyDummyRows()
+    }
+
+    private fun insertDayInternal(db: SQLiteDatabase, d: DailyBiometricRow, isSample: Boolean = false) {
         val cv = ContentValues().apply {
             put("date", d.date)
             put("readiness", d.readiness)
@@ -121,6 +169,8 @@ class BiolabLocalStore(context: Context) :
             put("trimp", d.trimp)
             put("screen_off_wib", d.screenOffWib)
             put("excluded", if (d.excludedFromBaseline) 1 else 0)
+            put("is_sample", if (isSample) 1 else 0)
+            put("off_wrist_sleep", if (d.offWristSleep) 1 else 0)
         }
         db.insertWithOnConflict("daily_metrics", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -131,7 +181,8 @@ class BiolabLocalStore(context: Context) :
         category: String,
         note: String,
         exclude: Boolean,
-        auto: Boolean
+        auto: Boolean,
+        isCloud: Boolean = false
     ) {
         val cv = ContentValues().apply {
             put("date", date)
@@ -139,6 +190,7 @@ class BiolabLocalStore(context: Context) :
             put("note", note)
             put("exclude_baseline", if (exclude) 1 else 0)
             put("auto_detected", if (auto) 1 else 0)
+            put("is_cloud", if (isCloud) 1 else 0)
         }
         db.insert("journal_events", null, cv)
     }
@@ -150,7 +202,8 @@ class BiolabLocalStore(context: Context) :
         valTxt: String,
         ref: String,
         pct: Int,
-        tone: SemanticTone
+        tone: SemanticTone,
+        isCloud: Boolean = false
     ) {
         val cv = ContentValues().apply {
             put("date", date)
@@ -159,230 +212,247 @@ class BiolabLocalStore(context: Context) :
             put("ref_range", ref)
             put("norm_pct", pct)
             put("tone", tone.name)
+            put("is_cloud", if (isCloud) 1 else 0)
         }
         db.insert("lab_markers", null, cv)
     }
 
-    fun upsertDailyRow(row: DailyBiometricRow) {
-        insertDayInternal(writableDatabase, row)
+    fun upsertDailyRow(row: DailyBiometricRow, isSample: Boolean = false) {
+        insertDayInternal(writableDatabase, row, isSample)
+    }
+
+    fun replaceCloudJournalEvents(cloudEvents: List<JournalEventRecord>) {
+        runCatching {
+            val db = writableDatabase
+            db.execSQL("DELETE FROM journal_events WHERE is_cloud = 1")
+            for (ev in cloudEvents) {
+                insertJournalInternal(db, ev.date, ev.category, ev.note, ev.excludeFromBaseline, ev.autoDetected, isCloud = true)
+            }
+        }
+    }
+
+    fun replaceCloudLabMarkers(cloudLabs: List<LabMarkerRecord>) {
+        runCatching {
+            val db = writableDatabase
+            db.execSQL("DELETE FROM lab_markers WHERE is_cloud = 1")
+            for (m in cloudLabs) {
+                insertLabInternal(db, m.date, m.parameter, m.valueText, m.referenceRange, m.normalizedPct, m.tone, isCloud = true)
+            }
+        }
+    }
+
+    fun deleteJournalEvent(id: Long) {
+        runCatching {
+            writableDatabase.delete("journal_events", "id = ?", arrayOf(id.toString()))
+        }
+    }
+
+    fun deleteLabMarker(id: Long) {
+        runCatching {
+            writableDatabase.delete("lab_markers", "id = ?", arrayOf(id.toString()))
+        }
+    }
+
+    fun upsertLiveSportSession(s: SportSessionRecord, sortTimestamp: String) {
+        val z1 = s.zones.getOrNull(0)?.percent ?: 0
+        val z2 = s.zones.getOrNull(1)?.percent ?: 0
+        val z3 = s.zones.getOrNull(2)?.percent ?: 0
+        val z4 = s.zones.getOrNull(3)?.percent ?: 0
+        val z5 = s.zones.getOrNull(4)?.percent ?: 0
+        val cv = ContentValues().apply {
+            put("id", s.id)
+            put("sort_ts", sortTimestamp)
+            put("date_label", s.date)
+            put("start_wib", s.startWib)
+            put("category", s.category)
+            put("badge", s.badge)
+            put("title", s.title)
+            put("duration_min", s.durationMinutes)
+            if (s.distanceKm != null) put("distance_km", s.distanceKm) else putNull("distance_km")
+            if (s.pacePerKm != null) put("pace_str", s.pacePerKm) else putNull("pace_str")
+            put("avg_hr", s.avgHr)
+            put("max_hr", s.maxHr)
+            if (s.avgCadenceSpm != null) put("avg_cadence", s.avgCadenceSpm) else putNull("avg_cadence")
+            if (s.avgPowerW != null) put("avg_power", s.avgPowerW) else putNull("avg_power")
+            if (s.elevationGainM != null) put("elev_m", s.elevationGainM) else putNull("elev_m")
+            if (s.caloriesKcal != null) put("calories", s.caloriesKcal) else putNull("calories")
+            if (s.aerobicTe != null) put("aerobic_te", s.aerobicTe) else putNull("aerobic_te")
+            if (s.anaerobicTe != null) put("anaerobic_te", s.anaerobicTe) else putNull("anaerobic_te")
+            put("trimp", s.trimp)
+            put("z1", z1)
+            put("z2", z2)
+            put("z3", z3)
+            put("z4", z4)
+            put("z5", z5)
+        }
+        writableDatabase.insertWithOnConflict("sport_sessions_live", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getLiveOrFallbackSportSessions(): List<SportSessionRecord> {
+        val live = mutableListOf<SportSessionRecord>()
+        runCatching {
+            readableDatabase.rawQuery(
+                "SELECT id, date_label, start_wib, category, badge, title, duration_min, distance_km, pace_str, avg_hr, max_hr, avg_cadence, avg_power, elev_m, calories, aerobic_te, anaerobic_te, trimp, z1, z2, z3, z4, z5 FROM sport_sessions_live ORDER BY sort_ts DESC LIMIT 30",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val dist = if (c.isNull(7)) null else c.getDouble(7)
+                    val pace = if (c.isNull(8)) null else c.getString(8)
+                    val avgHr = c.getInt(9)
+                    val maxHr = c.getInt(10)
+                    val cad = if (c.isNull(11)) null else c.getInt(11)
+                    val pow = if (c.isNull(12)) null else c.getInt(12)
+                    val elev = if (c.isNull(13)) null else c.getInt(13)
+                    val cal = if (c.isNull(14)) null else c.getInt(14)
+                    val aerTe = if (c.isNull(15)) null else c.getDouble(15)
+                    val anaTe = if (c.isNull(16)) null else c.getDouble(16)
+                    val trimp = c.getDouble(17)
+                    val z1 = c.getInt(18)
+                    val z2 = c.getInt(19)
+                    val z3 = c.getInt(20)
+                    val z4 = c.getInt(21)
+                    val z5 = c.getInt(22)
+                    val ef = if (pow != null && avgHr > 80) {
+                        ((pow.toDouble() / avgHr.toDouble()) * 100.0).toInt() / 100.0
+                    } else null
+
+                    live.add(
+                        SportSessionRecord(
+                            id = c.getString(0),
+                            date = c.getString(1),
+                            startWib = c.getString(2),
+                            category = c.getString(3),
+                            badge = c.getString(4),
+                            title = c.getString(5),
+                            durationMinutes = c.getDouble(6),
+                            distanceKm = dist,
+                            pacePerKm = pace,
+                            baselinePacePerKm = null,
+                            avgHr = avgHr,
+                            maxHr = maxHr,
+                            hrDrop2Min = 0,
+                            avgCadenceSpm = cad,
+                            avgPowerW = pow,
+                            gctMs = null,
+                            strideMeters = null,
+                            elevationGainM = elev,
+                            caloriesKcal = cal,
+                            aerobicTe = aerTe,
+                            anaerobicTe = anaTe,
+                            efficiencyFactor = ef,
+                            decouplingPct = null,
+                            trimp = trimp,
+                            srpeRating = null,
+                            weatherTempC = null,
+                            verdictBadge = if (aerTe != null) "TE ${Fmt.dec1(aerTe)}" else "Garmin Asli",
+                            verdictTone = SemanticTone.RECOVERY,
+                            insightExecution = "Data sesi asli Garmin Forerunner 965 ($avgHr / $maxHr bpm).",
+                            insightRecovery = "Distribusi zona detak: Z2 $z2% · Z3 $z3% · Z4-Z5 ${z4 + z5}%.",
+                            nextRecommendation = "Ketuk untuk melihat rincian metrik sesi.",
+                            zones = listOf(
+                                SportZoneSlice("Z1", z1, SemanticTone.SLEEP),
+                                SportZoneSlice("Z2", z2, SemanticTone.RECOVERY),
+                                SportZoneSlice("Z3", z3, SemanticTone.SPORT),
+                                SportZoneSlice("Z4", z4, SemanticTone.CONTEXT),
+                                SportZoneSlice("Z5", z5, SemanticTone.ALERT)
+                            )
+                        )
+                    )
+                }
+            }
+        }
+        return live
     }
 
     fun getAllDailyRows(): List<DailyBiometricRow> {
         val out = mutableListOf<DailyBiometricRow>()
-        readableDatabase.rawQuery("SELECT * FROM daily_metrics ORDER BY date ASC", null).use { c ->
-            while (c.moveToNext()) {
-                out.add(
-                    DailyBiometricRow(
-                        date = c.getString(0),
-                        readiness = c.getInt(1),
-                        hrvMs = c.getDouble(2),
-                        rhrBpm = c.getInt(3),
-                        sleepHours = c.getDouble(4),
-                        sleepScore = c.getInt(5),
-                        deepSleepMinutes = c.getInt(6),
-                        remSleepMinutes = c.getInt(7),
-                        bodyBatteryWake = c.getInt(8),
-                        stressAvg = c.getInt(9),
-                        respirationSleep = c.getDouble(10),
-                        steps = c.getInt(11),
-                        trimp = c.getDouble(12),
-                        screenOffWib = c.getString(13),
-                        excludedFromBaseline = c.getInt(14) == 1
+        runCatching {
+            readableDatabase.rawQuery(
+                "SELECT date, readiness, hrv_ms, rhr_bpm, sleep_hours, sleep_score, deep_min, rem_min, bb_wake, stress_avg, resp_sleep, steps, trimp, screen_off_wib, excluded, off_wrist_sleep FROM daily_metrics WHERE is_sample = 0 ORDER BY date ASC",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(
+                        DailyBiometricRow(
+                            date = c.getString(0),
+                            readiness = c.getInt(1),
+                            hrvMs = c.getDouble(2),
+                            rhrBpm = c.getInt(3),
+                            sleepHours = c.getDouble(4),
+                            sleepScore = c.getInt(5),
+                            deepSleepMinutes = c.getInt(6),
+                            remSleepMinutes = c.getInt(7),
+                            bodyBatteryWake = c.getInt(8),
+                            stressAvg = c.getInt(9),
+                            respirationSleep = c.getDouble(10),
+                            steps = c.getInt(11),
+                            trimp = c.getDouble(12),
+                            screenOffWib = c.getString(13),
+                            excludedFromBaseline = c.getInt(14) == 1,
+                            offWristSleep = c.getInt(15) == 1
+                        )
                     )
-                )
+                }
             }
         }
         return out
     }
 
     fun addJournalEvent(date: String, category: String, note: String, exclude: Boolean, auto: Boolean) {
-        insertJournalInternal(writableDatabase, date, category, note, exclude, auto)
+        insertJournalInternal(writableDatabase, date, category, note, exclude, auto, isCloud = false)
     }
 
     fun getJournalEvents(): List<JournalEventRecord> {
         val out = mutableListOf<JournalEventRecord>()
-        readableDatabase.rawQuery("SELECT id, date, category, note, exclude_baseline, auto_detected FROM journal_events ORDER BY id DESC LIMIT 40", null).use { c ->
-            while (c.moveToNext()) {
-                out.add(
-                    JournalEventRecord(
-                        id = c.getLong(0),
-                        date = c.getString(1),
-                        category = c.getString(2),
-                        note = c.getString(3),
-                        excludeFromBaseline = c.getInt(4) == 1,
-                        autoDetected = c.getInt(5) == 1
+        runCatching {
+            readableDatabase.rawQuery(
+                "SELECT id, date, category, note, exclude_baseline, auto_detected FROM journal_events ORDER BY date DESC, id DESC LIMIT 50",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(
+                        JournalEventRecord(
+                            id = c.getLong(0),
+                            date = c.getString(1),
+                            category = c.getString(2),
+                            note = c.getString(3),
+                            excludeFromBaseline = c.getInt(4) == 1,
+                            autoDetected = c.getInt(5) == 1
+                        )
                     )
-                )
+                }
             }
         }
         return out
     }
 
     fun addLabMarker(date: String, param: String, valueText: String, refRange: String, pct: Int, tone: SemanticTone) {
-        insertLabInternal(writableDatabase, date, param, valueText, refRange, pct, tone)
+        insertLabInternal(writableDatabase, date, param, valueText, refRange, pct, tone, isCloud = false)
     }
 
     fun getLabMarkers(): List<LabMarkerRecord> {
         val out = mutableListOf<LabMarkerRecord>()
-        readableDatabase.rawQuery("SELECT id, date, parameter, value_text, ref_range, norm_pct, tone FROM lab_markers ORDER BY id DESC", null).use { c ->
-            while (c.moveToNext()) {
-                val toneEnum = runCatching { SemanticTone.valueOf(c.getString(6)) }.getOrDefault(SemanticTone.RECOVERY)
-                out.add(
-                    LabMarkerRecord(
-                        id = c.getLong(0),
-                        date = c.getString(1),
-                        parameter = c.getString(2),
-                        valueText = c.getString(3),
-                        referenceRange = c.getString(4),
-                        normalizedPct = c.getInt(5),
-                        tone = toneEnum
+        runCatching {
+            readableDatabase.rawQuery(
+                "SELECT id, date, parameter, value_text, ref_range, norm_pct, tone FROM lab_markers ORDER BY date DESC, id DESC",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val toneEnum = runCatching { SemanticTone.valueOf(c.getString(6)) }.getOrDefault(SemanticTone.RECOVERY)
+                    out.add(
+                        LabMarkerRecord(
+                            id = c.getLong(0),
+                            date = c.getString(1),
+                            parameter = c.getString(2),
+                            valueText = c.getString(3),
+                            referenceRange = c.getString(4),
+                            normalizedPct = c.getInt(5),
+                            tone = toneEnum
+                        )
                     )
-                )
+                }
             }
         }
         return out
-    }
-
-    fun getCuratedSportSessions(): List<SportSessionRecord> {
-        return listOf(
-            SportSessionRecord(
-                id = "run_today",
-                date = "Sen, 7 Des 2026",
-                startWib = "06.15 WIB",
-                category = "lari",
-                badge = "Lari Aerobik",
-                title = "Lari Pagi Basis Aerobik GOR Satria",
-                durationMinutes = 35.7,
-                distanceKm = 6.42,
-                pacePerKm = "5:34 /km",
-                baselinePacePerKm = "5:40 /km",
-                avgHr = 142,
-                maxHr = 158,
-                hrDrop2Min = 31,
-                avgCadenceSpm = 176,
-                avgPowerW = 238,
-                gctMs = 242,
-                strideMeters = 1.04,
-                verticalOscCm = 7.9,
-                verticalRatioPct = 7.6,
-                elevationGainM = 42,
-                aerobicTe = 3.2,
-                anaerobicTe = 0.4,
-                efficiencyFactor = 1.49,
-                decouplingPct = 1.8,
-                trimp = 74.0,
-                srpeRating = 4,
-                weatherTempC = 25.4,
-                verdictBadge = "EF +2,4% vs Baseline",
-                verdictTone = SemanticTone.RECOVERY,
-                insightExecution = "Pace 6 dtk/km lebih cepat pada HR 142 bpm dibanding baseline 28H; decoupling aerobik 1,8%.",
-                insightRecovery = "HR turun 31 bpm dalam 2 menit pertama selesai lari; RHR malam tetap tenang 53 bpm.",
-                nextRecommendation = "Siap untuk sesi tenis moderat atau lari tempo 40 menit dalam 24–36 jam ke depan.",
-                zones = listOf(
-                    SportZoneSlice("Z1", 12, SemanticTone.SLEEP),
-                    SportZoneSlice("Z2 Aerobik", 64, SemanticTone.RECOVERY),
-                    SportZoneSlice("Z3 Tempo", 20, SemanticTone.SPORT),
-                    SportZoneSlice("Z4", 4, SemanticTone.CONTEXT)
-                ),
-                gpsTrackNormalized = listOf(
-                    0.12f to 0.72f, 0.24f to 0.34f, 0.52f to 0.18f, 0.82f to 0.28f,
-                    0.88f to 0.62f, 0.64f to 0.84f, 0.30f to 0.82f, 0.14f to 0.70f
-                ),
-                splits = listOf(
-                    SportSplitLap("Km 1", "5:42 /km", 136, 228),
-                    SportSplitLap("Km 2", "5:36 /km", 140, 236),
-                    SportSplitLap("Km 3", "5:33 /km", 142, 240),
-                    SportSplitLap("Km 4", "5:31 /km", 144, 242),
-                    SportSplitLap("Km 5", "5:32 /km", 145, 241),
-                    SportSplitLap("Km 6,4", "5:29 /km", 146, 244)
-                )
-            ),
-            SportSessionRecord(
-                id = "tennis_sat",
-                date = "Sab, 5 Des 2026",
-                startWib = "19.30 WIB",
-                category = "tenis",
-                badge = "Tenis Raket",
-                title = "Sesi Tenis Malam Lapangan Keras",
-                durationMinutes = 75.0,
-                distanceKm = null,
-                pacePerKm = null,
-                baselinePacePerKm = null,
-                avgHr = 138,
-                maxHr = 169,
-                hrDrop2Min = 29,
-                avgCadenceSpm = null,
-                avgPowerW = null,
-                gctMs = null,
-                strideMeters = null,
-                aerobicTe = 3.4,
-                anaerobicTe = 2.1,
-                efficiencyFactor = null,
-                decouplingPct = null,
-                trimp = 82.0,
-                srpeRating = 6,
-                weatherTempC = 26.8,
-                verdictBadge = "Pulih Malam 100%",
-                verdictTone = SemanticTone.RECOVERY,
-                insightExecution = "Interval ledakan singkat (15% Z4–Z5) melatih VO2max & kelincahan tanpa monoton.",
-                insightRecovery = "Selesai pukul 20.45 + elektrolit menjaga HRV H+1 di 63 ms & H+2 memantul ke 64 ms.",
-                nextRecommendation = "Batas emas tenis malammu: selesai sebelum 21.00 WIB agar tidur dalam tidak terpotong.",
-                zones = listOf(
-                    SportZoneSlice("Z1", 18, SemanticTone.SLEEP),
-                    SportZoneSlice("Z2", 38, SemanticTone.RECOVERY),
-                    SportZoneSlice("Z3", 29, SemanticTone.SPORT),
-                    SportZoneSlice("Z4–Z5", 15, SemanticTone.ALERT)
-                )
-            ),
-            SportSessionRecord(
-                id = "run_thu",
-                date = "Kam, 3 Des 2026",
-                startWib = "16.40 WIB",
-                category = "lari",
-                badge = "Lari Tempo",
-                title = "Lari Sore Tempo Purwokerto",
-                durationMinutes = 42.1,
-                distanceKm = 8.10,
-                pacePerKm = "5:12 /km",
-                baselinePacePerKm = "5:18 /km",
-                avgHr = 151,
-                maxHr = 171,
-                hrDrop2Min = 33,
-                avgCadenceSpm = 179,
-                avgPowerW = 256,
-                gctMs = 236,
-                strideMeters = 1.07,
-                verticalOscCm = 7.6,
-                verticalRatioPct = 7.1,
-                elevationGainM = 64,
-                aerobicTe = 3.8,
-                anaerobicTe = 1.1,
-                efficiencyFactor = 1.51,
-                decouplingPct = 1.9,
-                trimp = 90.0,
-                srpeRating = 6,
-                weatherTempC = 28.2,
-                verdictBadge = "Decoupling 1,9% Solid",
-                verdictTone = SemanticTone.SPORT,
-                insightExecution = "44% durasi terkunci di Zona 3 Tempo pada 256 W dengan GCT efisien 236 ms.",
-                insightRecovery = "HRV H+1 tetap di dalam baseline (60 ms) lalu naik ke 63 ms pada H+2.",
-                nextRecommendation = "1 sesi tempo ~90 TRIMP per pekan ideal untuk mendongkrak CTL 42 harimu.",
-                zones = listOf(
-                    SportZoneSlice("Z1", 8, SemanticTone.SLEEP),
-                    SportZoneSlice("Z2", 34, SemanticTone.RECOVERY),
-                    SportZoneSlice("Z3 Tempo", 44, SemanticTone.SPORT),
-                    SportZoneSlice("Z4 Ambang", 14, SemanticTone.CONTEXT)
-                ),
-                gpsTrackNormalized = listOf(
-                    0.08f to 0.80f, 0.22f to 0.50f, 0.44f to 0.22f, 0.72f to 0.16f,
-                    0.90f to 0.44f, 0.76f to 0.78f, 0.42f to 0.86f, 0.10f to 0.80f
-                ),
-                splits = listOf(
-                    SportSplitLap("Km 1–2", "5:20 /km", 145, 246),
-                    SportSplitLap("Km 3–5", "5:08 /km", 153, 261),
-                    SportSplitLap("Km 6–8,1", "5:10 /km", 155, 259)
-                )
-            )
-        )
     }
 }

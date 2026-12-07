@@ -1,75 +1,74 @@
-name: Build & Publish BioLab Sovereign APK (POCO F6 120Hz Edition)
+name: Build & Publish Gayuh Health APK
 
 on:
   push:
     branches: [ main ]
-    tags: [ 'v*' ]
   workflow_dispatch:
-    inputs:
-      release_note:
-        description: 'Catatan rilis / improvement singkat'
-        required: false
-        default: 'Pembaruan fitur & optimasi 120fps POCO F6'
 
 permissions:
   contents: write
 
 jobs:
-  build-apk:
+  build-release-apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      ANDROID_HOME: /usr/local/lib/android/sdk
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout Repository
+        uses: actions/checkout@v5
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK 35
-        uses: android-actions/setup-android@v3
-
-      - name: Setup Gradle 8.10.2 with Cache
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.10.2'
-
-      - name: Compile Release & Debug APKs
-        run: gradle assembleRelease assembleDebug --no-daemon --stacktrace
-
-      - name: Package Versioned & Latest POCO F6 APKs
-        id: pkg
+      - name: Configure Android SDK 35 & Build Tools
         run: |
+          set -e
+          SDKMANAGER="${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "${SDKMANAGER}" ]; then
+            SDKMANAGER=$(find "${ANDROID_SDK_ROOT}" -name sdkmanager -type f | head -n 1)
+          fi
+          yes | "${SDKMANAGER}" --sdk_root="${ANDROID_SDK_ROOT}" --licenses >/dev/null || true
+          "${SDKMANAGER}" --sdk_root="${ANDROID_SDK_ROOT}" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          echo "sdk.dir=${ANDROID_SDK_ROOT}" > local.properties
+
+      - name: Install Gradle 8.10.2 & Assemble Release APK
+        run: |
+          set -e
+          curl -fsSL https://services.gradle.org/distributions/gradle-8.10.2-bin.zip -o /tmp/gradle.zip
+          unzip -q -o /tmp/gradle.zip -d /tmp/gradle-dist
+          chmod +x /tmp/gradle-dist/gradle-8.10.2/bin/gradle
+          /tmp/gradle-dist/gradle-8.10.2/bin/gradle assembleRelease --no-daemon --stacktrace
+
           mkdir -p dist_apk
           SHORT_SHA="${GITHUB_SHA::7}"
-          cp app/build/outputs/apk/release/app-release.apk "dist_apk/BioLab-Sovereign-POCO-F6-latest.apk"
-          cp app/build/outputs/apk/release/app-release.apk "dist_apk/BioLab-Sovereign-POCO-F6-v1.2.0-${SHORT_SHA}.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "dist_apk/BioLab-Sovereign-Debug.apk"
-          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          cp app/build/outputs/apk/release/app-release.apk "dist_apk/Gayuh-Health-latest.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist_apk/Gayuh-Health-v1.5.0-${SHORT_SHA}.apk"
           ls -lh dist_apk/
 
-      - name: Upload APK Build Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: BioLab-Sovereign-POCO-F6-APK
-          path: dist_apk/*.apk
-          retention-days: 60
+      - name: Publish Direct .APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          TAG_NAME="latest"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          NOTE=$(git log -1 --pretty=%B | head -n 1)
 
-      - name: Publish Rolling GitHub Release for 1-Tap OTA Download
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-poco-f6' }}
-          name: "BioLab Sovereign Android v1.2.0 (${{ steps.pkg.outputs.short_sha }})"
-          body: |
-            ### BioLab Sovereign — POCO F6 120Hz Liquid Pearl Edition
-            - **Commit**: `${{ github.sha }}`
-            - **Catatan**: ${{ github.event.inputs.release_note || 'Auto-build dari branch main' }}
-            - **Paket Siap Pasang**: Unduh `BioLab-Sovereign-POCO-F6-latest.apk` langsung di POCO F6.
-          files: |
-            dist_apk/BioLab-Sovereign-POCO-F6-latest.apk
-            dist_apk/BioLab-Sovereign-POCO-F6-v1.2.0-${{ steps.pkg.outputs.short_sha }}.apk
-          prerelease: false
+          git tag -f "${TAG_NAME}" "${GITHUB_SHA}"
+          git push -f origin "${TAG_NAME}"
+
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" dist_apk/Gayuh-Health-latest.apk "dist_apk/Gayuh-Health-v1.5.0-${SHORT_SHA}.apk" --clobber
+            gh release edit "${TAG_NAME}" --title "Gayuh Health v1.5.0 (${SHORT_SHA})" --notes "Unduh langsung file .apk: Gayuh-Health-latest.apk — ${NOTE}"
+          else
+            gh release create "${TAG_NAME}" \
+              dist_apk/Gayuh-Health-latest.apk \
+              "dist_apk/Gayuh-Health-v1.5.0-${SHORT_SHA}.apk" \
+              --title "Gayuh Health v1.5.0 (${SHORT_SHA})" \
+              --notes "Unduh langsung file .apk: Gayuh-Health-latest.apk — ${NOTE}"
+          fi

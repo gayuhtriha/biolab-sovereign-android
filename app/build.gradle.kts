@@ -13,8 +13,8 @@ android {
         applicationId = "id.gayuh.biolab.sovereign"
         minSdk = 29
         targetSdk = 35
-        versionCode = 120
-        versionName = "1.2.0-poco-f6"
+        versionCode = 150
+        versionName = "1.5.0-natural-fast"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -24,7 +24,6 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Signed ready-to-install for sovereign distribution on POCO F6
             signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -75,14 +74,9 @@ dependencies {
     implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.material3:material3")
 
-    // Hardware Keystore AES-256-GCM & Biometric Fingerprint Vault
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
-
-    // Full-Duplex WebSocket (wss-3cortex-direct-v1) & HTTP Client
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-
-    // Fast Kotlin JSON Serialization & Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 }

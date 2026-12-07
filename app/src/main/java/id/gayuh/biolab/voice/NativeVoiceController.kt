@@ -8,27 +8,47 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
+import androidx.compose.runtime.Immutable
+import id.gayuh.biolab.data.AiTextCleaner
+import id.gayuh.biolab.data.HardwareKeystoreVault
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
-enum class VoiceOrbMode { IDLE, LISTENING, SPEAKING }
+enum class VoiceOrbMode { IDLE, LISTENING, THINKING, SPEAKING }
+
+@Immutable
+data class TtsSpeakerOption(
+    val id: String,
+    val displayName: String,
+    val subtitle: String,
+    val isNetworkNeural: Boolean
+)
 
 /**
- * Native Android Neural Voice & Incremental Sentence TTS Controller (`id-ID`):
- * - Streams sentence-by-sentence `QUEUE_ADD` from WebSocket `TTS_SENTENCE` frames without waiting for full turn completion.
- * - Supports instant `<10ms` `bargeInStop()` cancelling TTS playback when user speaks or taps interrupt.
- * - Publishes smooth 0f..1f energy amplitude to drive the 120Hz AGSL Liquid Pearl shader.
+ * Low-Latency Native Android Neural Voice & Frame-Locked TTS Controller (`v1.5.0`):
+ * - Cuts speech-end silence lag from ~2.5s down to ~800ms + supports 0ms Tap-to-Send while listening!
+ * - Rescues captured partial transcript if SpeechRecognizer ends with timeout/error instead of silently dropping!
+ * - Strips all `logger { ... }` JSON & raw Markdown (`**`) BEFORE speaking, and synchronizes teleprompter text
+ *   strictly inside `UtteranceProgressListener.onStart(utteranceId)`!
  */
 class NativeVoiceController(
     private val context: Context,
+    private val vault: HardwareKeystoreVault,
     private val onFinalSpokenTranscript: (String) -> Unit,
     private val onBargeInTriggered: () -> Unit
 ) {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var speechRecognizer: SpeechRecognizer? = null
+    private var rawVoicesMap: Map<String, Voice> = emptyMap()
+    private val utteranceMap = ConcurrentHashMap<String, String>()
+    private val activeQueuedUtterances = AtomicInteger(0)
+    private var submittedInCurrentSession = false
 
     private val _orbMode = MutableStateFlow(VoiceOrbMode.IDLE)
     val orbMode: StateFlow<VoiceOrbMode> = _orbMode.asStateFlow()
@@ -45,6 +65,18 @@ class NativeVoiceController(
     private val _ttsMuted = MutableStateFlow(false)
     val ttsMuted: StateFlow<Boolean> = _ttsMuted.asStateFlow()
 
+    private val _availableSpeakers = MutableStateFlow<List<TtsSpeakerOption>>(emptyList())
+    val availableSpeakers: StateFlow<List<TtsSpeakerOption>> = _availableSpeakers.asStateFlow()
+
+    private val _selectedSpeakerId = MutableStateFlow(vault.ttsVoiceName)
+    val selectedSpeakerId: StateFlow<String> = _selectedSpeakerId.asStateFlow()
+
+    private val _speechRate = MutableStateFlow(vault.ttsSpeechRate)
+    val speechRate: StateFlow<Float> = _speechRate.asStateFlow()
+
+    private val _speechPitch = MutableStateFlow(vault.ttsPitch)
+    val speechPitch: StateFlow<Float> = _speechPitch.asStateFlow()
+
     init {
         initTts()
     }
@@ -55,23 +87,38 @@ class NativeVoiceController(
                 val idLocale = Locale("id", "ID")
                 val res = tts?.setLanguage(idLocale)
                 ttsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
-                tts?.setSpeechRate(1.03f)
-                tts?.setPitch(1.0f)
+                tts?.setSpeechRate(_speechRate.value)
+                tts?.setPitch(_speechPitch.value)
+                discoverIndonesianSpeakerVoices()
+
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         _orbMode.value = VoiceOrbMode.SPEAKING
-                        _voiceAmplitude.value = 0.62f
+                        _voiceAmplitude.value = 0.65f
+                        // Frame-locked sync: update active sentence ONLY when audio actually starts playing it!
+                        if (utteranceId != null) {
+                            utteranceMap[utteranceId]?.let { exactSentence ->
+                                _spokenTeleprompterSentence.value = exactSentence
+                            }
+                        }
                     }
 
                     override fun onDone(utteranceId: String?) {
-                        _voiceAmplitude.value = 0f
-                        if (_orbMode.value == VoiceOrbMode.SPEAKING) {
-                            _orbMode.value = VoiceOrbMode.IDLE
+                        if (utteranceId != null) utteranceMap.remove(utteranceId)
+                        val remaining = activeQueuedUtterances.decrementAndGet().coerceAtLeast(0)
+                        activeQueuedUtterances.set(remaining)
+                        if (remaining == 0) {
+                            _voiceAmplitude.value = 0f
+                            if (_orbMode.value == VoiceOrbMode.SPEAKING) {
+                                _orbMode.value = VoiceOrbMode.IDLE
+                            }
                         }
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
+                        if (utteranceId != null) utteranceMap.remove(utteranceId)
+                        activeQueuedUtterances.set(0)
                         _voiceAmplitude.value = 0f
                         _orbMode.value = VoiceOrbMode.IDLE
                     }
@@ -80,27 +127,159 @@ class NativeVoiceController(
         }
     }
 
+    private fun discoverIndonesianSpeakerVoices() {
+        val engineVoices = runCatching { tts?.voices?.toList().orEmpty() }.getOrDefault(emptyList())
+        val indoVoices = engineVoices.filter { v ->
+            val lang = v.locale.language.lowercase()
+            lang == "id" || lang == "in" || lang == "ind"
+        }.sortedWith(
+            compareByDescending<Voice> { it.quality }
+                .thenBy { it.isNetworkConnectionRequired }
+                .thenBy { it.name }
+        )
+
+        rawVoicesMap = indoVoices.associateBy { it.name }
+
+        val mapped = if (indoVoices.isNotEmpty()) {
+            indoVoices.mapIndexed { idx, v ->
+                val shortCode = v.name
+                    .removePrefix("id-id-x-")
+                    .removePrefix("in-id-x-")
+                    .uppercase()
+                val engineType = if (v.isNetworkConnectionRequired) "Neural HD Cloud" else "Neural On-Device"
+                val variantName = when {
+                    v.name.contains("dfz") || v.name.contains("idd") -> "Penutur ${idx + 1} · Bariton Tenang ($shortCode)"
+                    v.name.contains("ide") || v.name.contains("idc") -> "Penutur ${idx + 1} · Jernih Natural ($shortCode)"
+                    else -> "Penutur Indonesia ${idx + 1} ($shortCode)"
+                }
+                TtsSpeakerOption(
+                    id = v.name,
+                    displayName = variantName,
+                    subtitle = "$engineType · Kualitas ${v.quality}",
+                    isNetworkNeural = v.isNetworkConnectionRequired
+                )
+            }
+        } else {
+            listOf(
+                TtsSpeakerOption("preset_natural", "Penutur Natural (Default ID)", "Google Speech Engine id-ID", false),
+                TtsSpeakerOption("preset_bariton", "Penutur Bariton Dalam", "Nada hangat & tenang (Pitch 0,88x)", false),
+                TtsSpeakerOption("preset_jernih", "Penutur Jernih Ekspresif", "Artikulasi tajam (Pitch 1,10x)", false)
+            )
+        }
+
+        _availableSpeakers.value = mapped
+        val saved = vault.ttsVoiceName
+        val activeId = if (saved.isNotEmpty() && mapped.any { it.id == saved }) saved else mapped.first().id
+        applySpeakerSelection(activeId, preview = false)
+    }
+
+    fun applySpeakerSelection(speakerId: String, preview: Boolean = true) {
+        _selectedSpeakerId.value = speakerId
+        vault.ttsVoiceName = speakerId
+        val realVoice = rawVoicesMap[speakerId]
+        if (realVoice != null) {
+            runCatching { tts?.voice = realVoice }
+        } else {
+            when (speakerId) {
+                "preset_bariton" -> updatePitch(0.88f)
+                "preset_jernih" -> updatePitch(1.10f)
+                "preset_natural" -> updatePitch(1.00f)
+            }
+        }
+        if (preview) previewVoiceSample()
+    }
+
+    fun updateSpeechRate(rate: Float) {
+        val clamped = rate.coerceIn(0.65f, 1.75f)
+        _speechRate.value = clamped
+        vault.ttsSpeechRate = clamped
+        tts?.setSpeechRate(clamped)
+    }
+
+    fun updatePitch(pitch: Float) {
+        val clamped = pitch.coerceIn(0.75f, 1.30f)
+        _speechPitch.value = clamped
+        vault.ttsPitch = clamped
+        tts?.setPitch(clamped)
+    }
+
+    fun previewVoiceSample() {
+        if (!ttsReady) return
+        _ttsMuted.value = false
+        tts?.setSpeechRate(_speechRate.value)
+        tts?.setPitch(_speechPitch.value)
+        val sample = "Halo Gayuh, suara penutur siap digunakan dengan respons cepat dan ringkas."
+        utteranceMap["biolab_voice_preview"] = sample
+        activeQueuedUtterances.set(1)
+        tts?.speak(sample, TextToSpeech.QUEUE_FLUSH, null, "biolab_voice_preview")
+    }
+
     fun toggleMuteTts() {
         val next = !_ttsMuted.value
         _ttsMuted.value = next
         if (next) {
             tts?.stop()
+            utteranceMap.clear()
+            activeQueuedUtterances.set(0)
             _voiceAmplitude.value = 0f
             if (_orbMode.value == VoiceOrbMode.SPEAKING) _orbMode.value = VoiceOrbMode.IDLE
         }
     }
 
-    fun enqueueTtsSentence(sentence: String, utteranceIndex: Int) {
-        if (_ttsMuted.value || !ttsReady) return
-        val clean = sentence.trim()
-        if (clean.isEmpty()) return
-        _spokenTeleprompterSentence.value = clean
+    fun markThinkingStarted() {
+        if (_orbMode.value != VoiceOrbMode.SPEAKING) {
+            _orbMode.value = VoiceOrbMode.THINKING
+            _voiceAmplitude.value = 0.25f
+        }
+    }
+
+    fun markTurnFinishedIfSilent() {
+        if (_orbMode.value == VoiceOrbMode.THINKING && activeQueuedUtterances.get() == 0) {
+            _orbMode.value = VoiceOrbMode.IDLE
+            _voiceAmplitude.value = 0f
+        }
+    }
+
+    fun enqueueTtsSentence(rawSentence: String, utteranceIndex: Int) {
+        if (_ttsMuted.value || !ttsReady) {
+            if (_orbMode.value == VoiceOrbMode.THINKING) _orbMode.value = VoiceOrbMode.IDLE
+            return
+        }
+        // Sanitize completely: strip logger { ... }, JSON, and Markdown ** before TTS!
+        val clean = AiTextCleaner.toNaturalSpokenIndonesian(rawSentence)
+        if (clean.length < 2) return
+
+        tts?.setSpeechRate(_speechRate.value)
+        tts?.setPitch(_speechPitch.value)
+        val uttId = "utt_${System.currentTimeMillis()}_$utteranceIndex"
+        if (utteranceIndex == 0) {
+            utteranceMap.clear()
+            activeQueuedUtterances.set(1)
+        } else {
+            activeQueuedUtterances.incrementAndGet()
+        }
+        utteranceMap[uttId] = clean
         val queueMode = if (utteranceIndex == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-        tts?.speak(clean, queueMode, null, "biolab_utt_$utteranceIndex")
+        tts?.speak(clean, queueMode, null, uttId)
+    }
+
+    fun finishListeningAndSubmitNow() {
+        if (_orbMode.value == VoiceOrbMode.LISTENING) {
+            runCatching { speechRecognizer?.stopListening() }
+            val captured = _livePartialTranscript.value.trim()
+            if (!submittedInCurrentSession && captured.isNotEmpty() && captured != "Mendengarkan...") {
+                submittedInCurrentSession = true
+                _orbMode.value = VoiceOrbMode.THINKING
+                _voiceAmplitude.value = 0.22f
+                onFinalSpokenTranscript(captured)
+            }
+        }
     }
 
     fun bargeInStop() {
         tts?.stop()
+        utteranceMap.clear()
+        activeQueuedUtterances.set(0)
         runCatching { speechRecognizer?.cancel() }
         _voiceAmplitude.value = 0f
         _orbMode.value = VoiceOrbMode.IDLE
@@ -108,16 +287,20 @@ class NativeVoiceController(
     }
 
     fun startListeningIndonesian() {
-        // Barge-in immediately if AI is currently speaking!
-        if (_orbMode.value == VoiceOrbMode.SPEAKING) {
+        if (_orbMode.value == VoiceOrbMode.SPEAKING || _orbMode.value == VoiceOrbMode.THINKING) {
             tts?.stop()
+            utteranceMap.clear()
+            activeQueuedUtterances.set(0)
             onBargeInTriggered()
         }
 
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            _livePartialTranscript.value = "Layanan pengenal suara tidak tersedia di perangkat ini."
+            _livePartialTranscript.value = "Pengenal suara tidak tersedia di perangkat ini."
             return
         }
+
+        submittedInCurrentSession = false
+        _livePartialTranscript.value = ""
 
         runCatching {
             if (speechRecognizer == null) {
@@ -126,7 +309,7 @@ class NativeVoiceController(
             speechRecognizer?.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     _orbMode.value = VoiceOrbMode.LISTENING
-                    _livePartialTranscript.value = "Mendengarkan suara..."
+                    _livePartialTranscript.value = ""
                 }
 
                 override fun onBeginningOfSpeech() {
@@ -141,22 +324,37 @@ class NativeVoiceController(
                 override fun onBufferReceived(buffer: ByteArray?) {}
 
                 override fun onEndOfSpeech() {
-                    _voiceAmplitude.value = 0.15f
+                    _voiceAmplitude.value = 0.22f
+                    _orbMode.value = VoiceOrbMode.THINKING
                 }
 
                 override fun onError(error: Int) {
-                    _voiceAmplitude.value = 0f
-                    _orbMode.value = VoiceOrbMode.IDLE
+                    // Rescue partial transcript if user actually spoke before silence/network error!
+                    val rescued = _livePartialTranscript.value.trim()
+                    if (!submittedInCurrentSession && rescued.split(" ").size >= 2) {
+                        submittedInCurrentSession = true
+                        _orbMode.value = VoiceOrbMode.THINKING
+                        onFinalSpokenTranscript(rescued)
+                    } else {
+                        _voiceAmplitude.value = 0f
+                        _orbMode.value = VoiceOrbMode.IDLE
+                    }
                 }
 
                 override fun onResults(results: Bundle?) {
-                    _voiceAmplitude.value = 0f
-                    _orbMode.value = VoiceOrbMode.IDLE
-                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    val spoken = matches?.firstOrNull()?.trim().orEmpty()
-                    if (spoken.isNotEmpty()) {
+                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()?.trim().orEmpty()
+                        .ifEmpty { _livePartialTranscript.value.trim() }
+
+                    if (!submittedInCurrentSession && spoken.isNotEmpty()) {
+                        submittedInCurrentSession = true
                         _livePartialTranscript.value = spoken
+                        _orbMode.value = VoiceOrbMode.THINKING
+                        _voiceAmplitude.value = 0.25f
                         onFinalSpokenTranscript(spoken)
+                    } else if (!submittedInCurrentSession) {
+                        _voiceAmplitude.value = 0f
+                        _orbMode.value = VoiceOrbMode.IDLE
                     }
                 }
 
@@ -177,6 +375,9 @@ class NativeVoiceController(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                // Cut silence lag from ~2.5s down to crisp ~800ms!
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
             }
             speechRecognizer?.startListening(intent)
         }

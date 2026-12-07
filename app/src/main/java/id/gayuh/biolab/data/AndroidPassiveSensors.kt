@@ -17,16 +17,14 @@ import kotlin.math.roundToInt
 
 data class PassiveAndroidTelemetry(
     val hasUsagePermission: Boolean,
-    val lastNightScreenOffWib: String,
+    val lastNightScreenOffWib: String?,
     val dndPolicyGranted: Boolean,
     val isDndCurrentlyActive: Boolean
 )
 
 /**
- * Passive Android OS Sensor Bridge (Zero Camera PPG / Haptic Gimmicks).
- * 1. Detects actual last night screen-off timestamp via UsageStatsManager to measure screen-to-sleep latency.
- * 2. Manages Bio-Cognitive Do-Not-Disturb Governor when Readiness drops or Circadian Night mode engages.
- * 3. Computes local temperature/humidity cardiac drift adjustment for Purwokerto outdoor runs & tennis.
+ * 100% Honest Passive Android OS Sensor Bridge:
+ * Never returns a fake fallback screen-off timestamp (such as "22:34") when UsageStats permission is off!
  */
 object AndroidPassiveSensors {
 
@@ -53,11 +51,7 @@ object AndroidPassiveSensors {
 
     fun readPassiveTelemetry(context: Context): PassiveAndroidTelemetry {
         val hasPerm = hasUsageStatsPermission(context)
-        val screenOff = if (hasPerm) {
-            detectLastNightScreenOffWib(context) ?: "22:34"
-        } else {
-            "22:34"
-        }
+        val screenOff = if (hasPerm) detectLastNightScreenOffWib(context) else null
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         val dndGranted = nm?.isNotificationPolicyAccessGranted == true
@@ -79,7 +73,6 @@ object AndroidPassiveSensors {
             val cal = Calendar.getInstance()
             val nowMs = cal.timeInMillis
 
-            // Look at yesterday 20:30 to today 03:30 window
             val endWindow = Calendar.getInstance().apply {
                 set(Calendar.HOUR_OF_DAY, 3)
                 set(Calendar.MINUTE, 30)
@@ -112,10 +105,6 @@ object AndroidPassiveSensors {
         }
     }
 
-    /**
-     * Purwokerto Tropical Heat & Humidity HR Drift Compensation:
-     * Above 23.0 C & 75% RH, thermoregulation elevates steady-state HR by ~1.1 - 1.5 bpm per degree C.
-     */
     fun computeHeatHrCorrectionBpm(tempCelsius: Double, relativeHumidityPct: Int): Int {
         val excessTemp = max(0.0, tempCelsius - 23.0)
         val humidityFactor = if (relativeHumidityPct >= 80) 1.25 else 1.0

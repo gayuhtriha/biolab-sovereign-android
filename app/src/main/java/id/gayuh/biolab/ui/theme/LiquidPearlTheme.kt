@@ -43,9 +43,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -66,8 +65,14 @@ data class LiquidPalette(
     val bgSecondary: Color,
     val surfaceGlass: Color,
     val surfaceElevated: Color,
+    val whisperBg: Color,
     val borderSubtle: Color,
     val borderHighlight: Color,
+    val navTrack: Color,
+    val navPlate: Color,
+    val navPlateBorder: Color,
+    val actionButtonBg: Color,
+    val actionButtonFg: Color,
     val textPrimary: Color,
     val textSecondary: Color,
     val textMuted: Color,
@@ -79,69 +84,86 @@ data class LiquidPalette(
 )
 
 val LocalLiquidPalette = staticCompositionLocalOf {
-    buildLiquidPalette(LiquidThemeMode.PEARL_DARK, isCircadianNight = false)
+    buildLiquidPalette(LiquidThemeMode.PEARL_LIGHT, isCircadianNight = false)
 }
 
 fun buildLiquidPalette(mode: LiquidThemeMode, isCircadianNight: Boolean): LiquidPalette {
     if (isCircadianNight) {
-        // 620nm Zero-Blue-Light Red-Amber AMOLED Circadian Mode
         return LiquidPalette(
             isDark = true,
             isCircadianNight = true,
-            bgPrimary = Color(0xFF070202),
-            bgSecondary = Color(0xFF120505),
-            surfaceGlass = Color(0xD91A0807),
-            surfaceElevated = Color(0xF0250B09),
-            borderSubtle = Color(0x3DF97316),
-            borderHighlight = Color(0x73FB923C),
-            textPrimary = Color(0xFFFFE4D6),
-            textSecondary = Color(0xFFFDBA8C),
-            textMuted = Color(0xFFC27853),
+            bgPrimary = Color(0xFF050203),
+            bgSecondary = Color(0xFF0E0506),
+            surfaceGlass = Color(0xFF140809),
+            surfaceElevated = Color(0xFF1B0B0C),
+            whisperBg = Color(0x14FB923C),
+            borderSubtle = Color(0x1FFB923C),
+            borderHighlight = Color(0x33FB923C),
+            navTrack = Color(0xFF120708),
+            navPlate = Color(0x26FB923C),
+            navPlateBorder = Color(0x33FB923C),
+            actionButtonBg = Color(0xFFEA580C),
+            actionButtonFg = Color(0xFFFFF7ED),
+            textPrimary = Color(0xFFFDE68A),
+            textSecondary = Color(0xCCFDBA74),
+            textMuted = Color(0x99FB923C),
             emeraldRecovery = Color(0xFFFB923C),
             skySleep = Color(0xFFF97316),
             indigoSport = Color(0xFFEA580C),
             amberContext = Color(0xFFFBBF24),
-            roseAlert = Color(0xFFEF4444)
+            roseAlert = Color(0xFFFB7185)
         )
     }
 
     return when (mode) {
-        LiquidThemeMode.PEARL_DARK -> LiquidPalette(
-            isDark = true,
-            isCircadianNight = false,
-            bgPrimary = Color(0xFF060A13),
-            bgSecondary = Color(0xFF0B1222),
-            surfaceGlass = Color(0xCC0E1729),
-            surfaceElevated = Color(0xE6142038),
-            borderSubtle = Color(0x2694A3B8),
-            borderHighlight = Color(0x4D7DD3FC),
-            textPrimary = Color(0xFFF1F5F9),
-            textSecondary = Color(0xFFCBD5E1),
-            textMuted = Color(0xFF7E92AC),
-            emeraldRecovery = Color(0xFF10B981),
-            skySleep = Color(0xFF0EA5E9),
-            indigoSport = Color(0xFF6366F1),
-            amberContext = Color(0xFFF59E0B),
-            roseAlert = Color(0xFFF43F5E)
-        )
-
         LiquidThemeMode.PEARL_LIGHT -> LiquidPalette(
             isDark = false,
             isCircadianNight = false,
-            bgPrimary = Color(0xFFF2F5FB),
-            bgSecondary = Color(0xFFE7EEF8),
-            surfaceGlass = Color(0xEBFFFFFF),
+            bgPrimary = Color(0xFFEEF1F6),
+            bgSecondary = Color(0xFFE5E9F1),
+            surfaceGlass = Color(0xFFFFFFFF),
             surfaceElevated = Color(0xFFFFFFFF),
-            borderSubtle = Color(0x24334155),
-            borderHighlight = Color(0x520284C7),
+            whisperBg = Color(0xFFF5F7FB),
+            borderSubtle = Color(0x0D0F172A),
+            borderHighlight = Color(0x140F172A),
+            navTrack = Color(0xFFE2E7F0),
+            navPlate = Color(0xFFFFFFFF),
+            navPlateBorder = Color(0x0F0F172A),
+            actionButtonBg = Color(0xFF111827),
+            actionButtonFg = Color(0xFFFFFFFF),
             textPrimary = Color(0xFF0F172A),
-            textSecondary = Color(0xFF334155),
-            textMuted = Color(0xFF64748B),
+            textSecondary = Color(0xFF475569),
+            textMuted = Color(0xFF8492A6),
             emeraldRecovery = Color(0xFF059669),
-            skySleep = Color(0xFF0284C7),
-            indigoSport = Color(0xFF4F46E5),
+            skySleep = Color(0xFF0B57D0),
+            indigoSport = Color(0xFF2563EB),
             amberContext = Color(0xFFD97706),
-            roseAlert = Color(0xFFE11D48)
+            roseAlert = Color(0xFFFF2D55)
+        )
+
+        LiquidThemeMode.PEARL_DARK -> LiquidPalette(
+            isDark = true,
+            isCircadianNight = false,
+            bgPrimary = Color(0xFF060911),
+            bgSecondary = Color(0xFF0B101D),
+            surfaceGlass = Color(0xFF0F1626),
+            surfaceElevated = Color(0xFF141D31),
+            whisperBg = Color(0x0DFFFFFF),
+            borderSubtle = Color(0x12FFFFFF),
+            borderHighlight = Color(0x1FFFFFFF),
+            navTrack = Color(0xFF0D1322),
+            navPlate = Color(0xFF1A243B),
+            navPlateBorder = Color(0x1FFFFFFF),
+            actionButtonBg = Color(0xFF2563EB),
+            actionButtonFg = Color(0xFFFFFFFF),
+            textPrimary = Color(0xFFF8FAFC),
+            textSecondary = Color(0xFFB8C4D6),
+            textMuted = Color(0xFF74849C),
+            emeraldRecovery = Color(0xFF34D399),
+            skySleep = Color(0xFF60A5FA),
+            indigoSport = Color(0xFF818CF8),
+            amberContext = Color(0xFFFBBF24),
+            roseAlert = Color(0xFFFF4D6D)
         )
     }
 }
@@ -164,12 +186,8 @@ fun LiquidPearlTheme(
     CompositionLocalProvider(LocalLiquidPalette provides palette, content = content)
 }
 
-/**
- * 120fps Zero-Recomposition Spring Press Feedback Modifier.
- * Scale is applied purely in `graphicsLayer` (RenderNode GPU phase) without recomposing content.
- */
 fun Modifier.liquidBounceClick(
-    pressedScale: Float = 0.965f,
+    pressedScale: Float = 0.97f,
     enabled: Boolean = true,
     onClick: () -> Unit
 ): Modifier = composed {
@@ -177,10 +195,7 @@ fun Modifier.liquidBounceClick(
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (isPressed) pressedScale else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.62f,
-            stiffness = 540f
-        ),
+        animationSpec = spring(dampingRatio = 0.70f, stiffness = 540f),
         label = "liquidBounceScale"
     )
     this
@@ -196,89 +211,99 @@ fun Modifier.liquidBounceClick(
         )
 }
 
-/**
- * Sculpted Liquid Glass Card with subtle top specular refraction edge.
- */
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
     accentTone: SemanticTone? = null,
-    cornerRadius: Dp = 22.dp,
-    padding: PaddingValues = PaddingValues(15.dp),
+    cornerRadius: Dp = 24.dp,
+    padding: PaddingValues = PaddingValues(18.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
     val p = LocalLiquidPalette.current
     val shape = RoundedCornerShape(cornerRadius)
-    val borderColor = if (accentTone != null) {
-        p.toneColor(accentTone).copy(alpha = if (p.isDark) 0.36f else 0.28f)
-    } else {
-        p.borderSubtle
-    }
-    val topSheen = if (accentTone != null) {
-        p.toneColor(accentTone).copy(alpha = if (p.isDark) 0.32f else 0.18f)
-    } else {
-        Color.White.copy(alpha = if (p.isDark) 0.12f else 0.65f)
-    }
+    val shadowMod = if (!p.isDark) {
+        Modifier.shadow(
+            elevation = 10.dp,
+            shape = shape,
+            ambientColor = Color(0x120F172A),
+            spotColor = Color(0x140F172A)
+        )
+    } else Modifier
 
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .then(shadowMod)
             .clip(shape)
             .background(p.surfaceGlass)
-            .border(1.dp, borderColor, shape)
-            .drawWithContent {
-                drawContent()
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        listOf(Color.Transparent, topSheen, Color.Transparent)
-                    ),
-                    start = Offset(size.width * 0.12f, 1f),
-                    end = Offset(size.width * 0.88f, 1f),
-                    strokeWidth = 1.5f
-                )
-            }
+            .border(1.dp, p.borderSubtle, shape)
             .padding(padding),
         content = content
     )
 }
 
-/**
- * Audited Single-Line Pill Badge (1-3 short words, strict 5-hue functional color semantics).
- */
+@Composable
+fun WhisperBox(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 16.dp,
+    padding: PaddingValues = PaddingValues(13.dp),
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val p = LocalLiquidPalette.current
+    val shape = RoundedCornerShape(cornerRadius)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(p.whisperBg)
+            .padding(padding),
+        content = content
+    )
+}
+
 @Composable
 fun UiPill(
     text: String,
-    tone: SemanticTone,
+    tone: SemanticTone = SemanticTone.SLEEP,
     modifier: Modifier = Modifier,
     selected: Boolean = false,
     onClick: (() -> Unit)? = null
 ) {
     val p = LocalLiquidPalette.current
     val accent = p.toneColor(tone)
-    val bg = if (selected) accent.copy(alpha = if (p.isDark) 0.26f else 0.18f)
-    else accent.copy(alpha = if (p.isDark) 0.13f else 0.10f)
-    val border = if (selected) accent.copy(alpha = 0.68f) else accent.copy(alpha = 0.30f)
+
+    val bg: Color
+    val fg: Color
+    if (onClick == null) {
+        bg = accent.copy(alpha = if (p.isDark) 0.14f else 0.10f)
+        fg = accent
+    } else if (selected) {
+        bg = p.actionButtonBg
+        fg = p.actionButtonFg
+    } else {
+        bg = p.whisperBg
+        fg = p.textSecondary
+    }
 
     val clickMod = if (onClick != null) {
-        Modifier.liquidBounceClick(pressedScale = 0.94f, onClick = onClick)
-    } else {
-        Modifier
-    }
+        Modifier.liquidBounceClick(pressedScale = 0.95f, onClick = onClick)
+    } else Modifier
 
     Box(
         modifier = modifier
             .then(clickMod)
             .clip(CircleShape)
             .background(bg)
-            .border(1.dp, border, CircleShape)
-            .padding(horizontal = 10.dp, vertical = 4.5.dp),
+            .padding(
+                horizontal = if (onClick == null) 9.dp else 13.dp,
+                vertical = if (onClick == null) 3.5.dp else 6.5.dp
+            ),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
-            color = if (p.isDark && selected) Color.White else accent,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
+            color = fg,
+            fontSize = if (onClick == null) 10.5.sp else 11.8.sp,
+            fontWeight = if (selected || onClick == null) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -286,56 +311,48 @@ fun UiPill(
 }
 
 /**
- * Pure Typographic Seamless 5-Segment Bar with 120fps Spring-Sliding Liquid Glass Pill Indicator.
- * Zero SVG icon clutter; optically centered single-line typography.
+ * Segmented Pill Bar with Real-Time Finger-Tracking HorizontalPager Offset (`smoothPagePosition`).
  */
 @Composable
 fun FluidSlidingSegmentBar(
     labels: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    smoothPagePosition: Float? = null
 ) {
     val p = LocalLiquidPalette.current
-    val trackShape = RoundedCornerShape(18.dp)
+    val trackShape = CircleShape
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(40.dp)
             .clip(trackShape)
-            .background(p.bgSecondary.copy(alpha = if (p.isDark) 0.92f else 0.96f))
-            .border(1.dp, p.borderSubtle, trackShape)
+            .background(p.navTrack)
             .padding(3.dp)
     ) {
         val count = labels.size.coerceAtLeast(1)
         val tabWidth = maxWidth / count
+        val targetPos = (smoothPagePosition ?: selectedIndex.toFloat()).coerceIn(0f, (count - 1).toFloat())
         val animatedOffset by animateDpAsState(
-            targetValue = tabWidth * selectedIndex,
-            animationSpec = spring(
-                dampingRatio = 0.78f,
-                stiffness = 420f
-            ),
+            targetValue = tabWidth * targetPos,
+            animationSpec = if (smoothPagePosition != null) {
+                spring(dampingRatio = 0.96f, stiffness = 1400f)
+            } else {
+                spring(dampingRatio = 0.82f, stiffness = 440f)
+            },
             label = "segmentIndicatorOffset"
         )
 
-        // Sliding 120fps Liquid Glass Capsule
         Box(
             modifier = Modifier
                 .offset(x = animatedOffset)
                 .width(tabWidth)
                 .fillMaxHeight()
-                .clip(RoundedCornerShape(15.dp))
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(
-                            p.skySleep.copy(alpha = if (p.isDark) 0.30f else 0.20f),
-                            p.indigoSport.copy(alpha = if (p.isDark) 0.32f else 0.20f),
-                            p.emeraldRecovery.copy(alpha = if (p.isDark) 0.25f else 0.16f)
-                        )
-                    )
-                )
-                .border(1.dp, p.borderHighlight, RoundedCornerShape(15.dp))
+                .clip(CircleShape)
+                .background(p.navPlate)
+                .border(0.5.dp, p.navPlateBorder, CircleShape)
         )
 
         Row(
@@ -348,14 +365,14 @@ fun FluidSlidingSegmentBar(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .liquidBounceClick(pressedScale = 0.95f) { onSelect(idx) },
+                        .liquidBounceClick(pressedScale = 0.96f) { onSelect(idx) },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = title,
                         color = if (isSelected) p.textPrimary else p.textMuted,
-                        fontSize = 12.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 12.2.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center
@@ -366,9 +383,6 @@ fun FluidSlidingSegmentBar(
     }
 }
 
-/**
- * Fluid 120fps Spring Expandable Drawer (Web `Laci Kartu Tenang` parity).
- */
 @Composable
 fun LiquidSpringDrawer(
     title: String,
@@ -381,15 +395,15 @@ fun LiquidSpringDrawer(
     val p = LocalLiquidPalette.current
     val rotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = 0.74f, stiffness = Spring.StiffnessMediumLow),
         label = "drawerChevronRot"
     )
 
-    GlassCard(padding = PaddingValues(14.dp)) {
+    GlassCard(padding = PaddingValues(17.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .liquidBounceClick(pressedScale = 0.98f, onClick = onToggle),
+                .liquidBounceClick(pressedScale = 0.985f, onClick = onToggle),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -397,7 +411,7 @@ fun LiquidSpringDrawer(
                 Text(
                     text = title,
                     color = p.textPrimary,
-                    fontSize = 14.sp,
+                    fontSize = 14.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -406,33 +420,31 @@ fun LiquidSpringDrawer(
                 Text(
                     text = subtitleBadge,
                     color = p.textMuted,
-                    fontSize = 11.5.sp,
+                    fontSize = 11.8.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             Spacer(Modifier.width(8.dp))
-            UiPill(text = if (expanded) "Tutup" else "Buka", tone = tone)
-            Spacer(Modifier.width(8.dp))
             Canvas(
                 modifier = Modifier
-                    .size(16.dp)
+                    .size(15.dp)
                     .graphicsLayer { rotationZ = rotation }
             ) {
                 val w = size.width
                 val h = size.height
                 drawLine(
-                    color = p.textSecondary,
+                    color = p.textMuted,
                     start = Offset(w * 0.2f, h * 0.36f),
                     end = Offset(w * 0.5f, h * 0.66f),
-                    strokeWidth = 2.2f,
+                    strokeWidth = 2.0f,
                     cap = StrokeCap.Round
                 )
                 drawLine(
-                    color = p.textSecondary,
+                    color = p.textMuted,
                     start = Offset(w * 0.5f, h * 0.66f),
                     end = Offset(w * 0.8f, h * 0.36f),
-                    strokeWidth = 2.2f,
+                    strokeWidth = 2.0f,
                     cap = StrokeCap.Round
                 )
             }
@@ -445,7 +457,7 @@ fun LiquidSpringDrawer(
             exit = fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
                 shrinkVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium))
         ) {
-            Column(modifier = Modifier.padding(top = 12.dp), content = content)
+            Column(modifier = Modifier.padding(top = 14.dp), content = content)
         }
     }
 }

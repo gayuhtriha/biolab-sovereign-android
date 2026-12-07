@@ -2,8 +2,6 @@ package id.gayuh.biolab.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,8 +12,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,42 +30,33 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import id.gayuh.biolab.data.Fmt
 import id.gayuh.biolab.data.LiveWeatherTelemetry
-import id.gayuh.biolab.data.SemanticTone
 import id.gayuh.biolab.data.WeatherCondition
 import id.gayuh.biolab.ui.theme.GlassCard
-import id.gayuh.biolab.ui.theme.LocalLiquidPalette
-import id.gayuh.biolab.ui.theme.UiPill
+import id.gayuh.biolab.ui.theme.liquidBounceClick
 import kotlinx.coroutines.isActive
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * 120fps Android System Animated Weather & Micro-Atmosphere Card (`Purwokerto · Banyumas`):
- * - Zero-recomposition `withFrameNanos` VSYNC loop read strictly inside `Canvas` DrawScope!
- * - Renders 4 distinct fluid multi-layer atmospheric animations:
- *   1. CERAH_BERAWAN: Golden solar corona, rotating caustic sunbeams, parallax drifting volumetric clouds
- *   2. PANAS_TERIK: Intense amber solar flare + rising tropical heat-shimmer sine waves
- *   3. HUJAN_TROPIS: Deep slate-cyan clouds + 26 angled 120fps falling rain streaks + surface splash ripples
- *   4. MALAM_SEJUK: Twinkling starfield + crescent pearl moon + drifting nocturnal mist
- * - Displays live FP-03 Cardiac Drift HR compensation (`-3 bpm`), Heat Index, Humidity %, Wind, & PM2.5.
+ * 100% Live Open-Meteo Purwokerto Weather & Sport Thermoregulation Impact Card:
+ * - Zero fake demo tap-cycling! Tapping refreshes real live telemetry from Open-Meteo (-7.4244, 109.2302).
+ * - Directly translates live Heat Index, RH%, Wind, & Precipitation into Running Z2 Pace adjustment (+sec/km),
+ *   Cardiac Drift HR ceiling compensation (-bpm), and Tennis/Running Hydration target (ml/hour).
  */
 @Composable
 fun AnimatedWeatherSystemCard(
     weather: LiveWeatherTelemetry,
-    onSelectPreviewCondition: (WeatherCondition) -> Unit,
     onRefreshLiveWeather: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val p = LocalLiquidPalette.current
     var animTime by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(Unit) {
@@ -79,293 +69,234 @@ fun AnimatedWeatherSystemCard(
         }
     }
 
-    val tone = when (weather.condition) {
-        WeatherCondition.PANAS_TERIK -> SemanticTone.CONTEXT
-        WeatherCondition.HUJAN_TROPIS -> SemanticTone.SLEEP
-        WeatherCondition.MALAM_SEJUK -> SemanticTone.SPORT
-        WeatherCondition.CERAH_BERAWAN -> SemanticTone.RECOVERY
-    }
-
     GlassCard(
         modifier = modifier,
-        accentTone = tone,
-        padding = PaddingValues(14.dp)
+        cornerRadius = 24.dp,
+        padding = PaddingValues(0.dp)
     ) {
-        // 120fps Animated Atmospheric Scene Banner
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(116.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .border(1.dp, p.borderSubtle, RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(24.dp))
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
+            Canvas(modifier = Modifier.matchParentSize()) {
                 val t = animTime
                 val w = size.width
                 val h = size.height
 
-                // Sky backdrop per weather condition
-                val skyColors = if (p.isCircadianNight) {
-                    listOf(Color(0xFF1F0806), Color(0xFF3A110B))
-                } else when (weather.condition) {
-                    WeatherCondition.CERAH_BERAWAN -> listOf(Color(0xFF0A2342), Color(0xFF0F3D5E), Color(0xFF134E4A))
-                    WeatherCondition.PANAS_TERIK -> listOf(Color(0xFF2B1206), Color(0xFF5C260C), Color(0xFF1E293B))
-                    WeatherCondition.HUJAN_TROPIS -> listOf(Color(0xFF091526), Color(0xFF132A46), Color(0xFF0F293A))
-                    WeatherCondition.MALAM_SEJUK -> listOf(Color(0xFF050814), Color(0xFF111936), Color(0xFF0C1F2E))
+                val skyColors = when (weather.condition) {
+                    WeatherCondition.CERAH_BERAWAN -> listOf(Color(0xFF1D4ED8), Color(0xFF2563EB), Color(0xFF3B82F6))
+                    WeatherCondition.PANAS_TERIK -> listOf(Color(0xFF1E3A8A), Color(0xFF2563EB), Color(0xFFD97706))
+                    WeatherCondition.HUJAN_TROPIS -> listOf(Color(0xFF0F172A), Color(0xFF1E293B), Color(0xFF334155))
+                    WeatherCondition.MALAM_SEJUK -> listOf(Color(0xFF070D1F), Color(0xFF111C38), Color(0xFF1E293B))
                 }
-                drawRect(brush = Brush.linearGradient(skyColors, start = Offset.Zero, end = Offset(w, h)))
+                drawRect(brush = Brush.horizontalGradient(skyColors))
 
                 when (weather.condition) {
                     WeatherCondition.CERAH_BERAWAN -> {
-                        val sunCenter = Offset(w * 0.82f, h * 0.30f)
-                        val sunPulse = 1f + 0.06f * sin(t * 1.8f)
-                        // Rotating golden caustic rays
-                        for (i in 0 until 8) {
-                            val ang = t * 0.25f + i * (PI.toFloat() / 4f)
-                            drawLine(
-                                color = Color(0x33FDE68A),
-                                start = sunCenter,
-                                end = Offset(
-                                    sunCenter.x + cos(ang) * h * 0.62f,
-                                    sunCenter.y + sin(ang) * h * 0.62f
-                                ),
-                                strokeWidth = 3f,
-                                cap = StrokeCap.Round
-                            )
-                        }
+                        val sunC = Offset(w * 0.88f, h * 0.24f)
+                        val pulse = 1f + 0.05f * sin(t * 1.6f)
                         drawCircle(
                             brush = Brush.radialGradient(
-                                listOf(Color(0xFFFFFBEB), Color(0xFFFBBF24), Color(0x00F59E0B)),
-                                center = sunCenter,
-                                radius = 38f * sunPulse
+                                listOf(Color(0xBBFEF08A), Color(0x33FDE047), Color.Transparent),
+                                center = sunC,
+                                radius = 44f * pulse
                             ),
-                            radius = 38f * sunPulse,
-                            center = sunCenter
+                            radius = 44f * pulse,
+                            center = sunC
                         )
-                        // Parallax drifting volumetric clouds
-                        drawVolumetricCloud(w, h, baseX = ((t * 18f) % (w + 120f)) - 60f, y = h * 0.44f, scale = 1.0f, alpha = 0.26f)
-                        drawVolumetricCloud(w, h, baseX = ((t * 11f + w * 0.52f) % (w + 140f)) - 70f, y = h * 0.62f, scale = 0.82f, alpha = 0.20f)
+                        drawSoftCloud(baseX = ((t * 12f) % (w + 120f)) - 60f, y = h * 0.36f, scale = 0.9f, alpha = 0.16f)
                     }
 
                     WeatherCondition.PANAS_TERIK -> {
-                        val sunCenter = Offset(w * 0.80f, h * 0.28f)
-                        val corona = 1f + 0.09f * sin(t * 2.6f)
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                listOf(Color(0xFFFFFFFF), Color(0xFFFB923C), Color(0x44EA580C), Color.Transparent),
-                                center = sunCenter,
-                                radius = 56f * corona
-                            ),
-                            radius = 56f * corona,
-                            center = sunCenter
-                        )
-                        // Rising tropical heat-shimmer waves (FP-03 cardiac drift visualizer)
-                        for (row in 0..2) {
-                            val yBase = h * (0.52f + row * 0.16f)
-                            val heatPath = Path().apply {
-                                moveTo(0f, yBase)
-                                var x = 0f
-                                while (x <= w) {
-                                    val y = yBase + sin(x * 0.035f + t * 3.8f + row * 1.3f) * 5.5f
-                                    lineTo(x, y)
-                                    x += 12f
-                                }
-                            }
-                            drawPath(
-                                path = heatPath,
-                                color = Color(0x40FDBA74),
-                                style = Stroke(width = 2f, cap = StrokeCap.Round)
+                        val sunC = Offset(w * 0.87f, h * 0.25f)
+                        for (i in 0 until 6) {
+                            val ang = t * 0.22f + i * (PI.toFloat() / 3f)
+                            drawLine(
+                                color = Color(0x33FEF3C7),
+                                start = sunC,
+                                end = Offset(sunC.x + cos(ang) * 48f, sunC.y + sin(ang) * 48f),
+                                strokeWidth = 2.2f,
+                                cap = StrokeCap.Round
                             )
                         }
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                listOf(Color(0xFFFFFBEB), Color(0x99FBBF24), Color.Transparent),
+                                center = sunC,
+                                radius = 44f
+                            ),
+                            radius = 44f,
+                            center = sunC
+                        )
                     }
 
                     WeatherCondition.HUJAN_TROPIS -> {
-                        drawVolumetricCloud(w, h, baseX = w * 0.72f + sin(t * 0.7f) * 14f, y = h * 0.26f, scale = 1.15f, alpha = 0.30f)
-                        drawVolumetricCloud(w, h, baseX = w * 0.34f + cos(t * 0.5f) * 12f, y = h * 0.22f, scale = 0.95f, alpha = 0.24f)
-                        // 26 falling 120fps angled raindrop streaks + surface splash ripples
-                        for (i in 0 until 26) {
-                            val seed = i * 37.7f
-                            val speed = 175f + (i % 5) * 28f
-                            val progress = ((t * speed + seed * 9f) % (h + 36f))
-                            val rx = ((seed * 19f + w * 0.1f) % w) - progress * 0.18f
-                            val ry = progress - 18f
-                            val xWrapped = if (rx < 0f) rx + w else rx
+                        drawSoftCloud(baseX = w * 0.80f + sin(t * 0.6f) * 8f, y = h * 0.20f, scale = 1.0f, alpha = 0.18f)
+                        for (i in 0 until 18) {
+                            val seed = i * 41.3f
+                            val speed = 150f + (i % 4) * 24f
+                            val prog = ((t * speed + seed * 7f) % (h + 24f))
+                            val rx = ((seed * 17f) % w) - prog * 0.15f
+                            val xWrap = if (rx < 0f) rx + w else rx
                             drawLine(
-                                color = Color(0x887DD3FC),
-                                start = Offset(xWrapped, ry),
-                                end = Offset(xWrapped - 4.5f, ry + 15f),
-                                strokeWidth = 1.8f,
+                                color = Color(0x66BAE6FD),
+                                start = Offset(xWrap, prog - 10f),
+                                end = Offset(xWrap - 3f, prog + 10f),
+                                strokeWidth = 1.5f,
                                 cap = StrokeCap.Round
                             )
-                            if (progress > h - 6f && i % 3 == 0) {
-                                val rippleR = (progress - (h - 6f)) * 1.4f
-                                drawCircle(
-                                    color = Color(0x4438BDF8),
-                                    radius = rippleR.coerceIn(1f, 12f),
-                                    center = Offset(xWrapped, h - 6f),
-                                    style = Stroke(width = 1.1f)
-                                )
-                            }
                         }
                     }
 
                     WeatherCondition.MALAM_SEJUK -> {
-                        // Twinkling nocturnal stars
-                        for (i in 0 until 18) {
-                            val sx = ((i * 53 + 19) % 97) / 97f * w
-                            val sy = ((i * 29 + 11) % 67) / 67f * (h * 0.72f)
-                            val twinkle = 0.35f + 0.65f * (0.5f + 0.5f * sin(t * 2.4f + i * 1.7f))
-                            drawCircle(
-                                color = Color.White.copy(alpha = twinkle * 0.8f),
-                                radius = if (i % 4 == 0) 2.2f else 1.4f,
-                                center = Offset(sx, sy)
-                            )
+                        for (i in 0 until 12) {
+                            val sx = ((i * 59 + 17) % 97) / 97f * w
+                            val sy = ((i * 31 + 13) % 67) / 67f * (h * 0.55f)
+                            val tw = 0.35f + 0.65f * (0.5f + 0.5f * sin(t * 2.2f + i * 1.5f))
+                            drawCircle(Color.White.copy(alpha = tw * 0.7f), radius = 1.4f, center = Offset(sx, sy))
                         }
-                        // Crescent Moon Pearl
-                        val moonC = Offset(w * 0.82f, h * 0.32f)
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                listOf(Color(0x55A5B4FC), Color.Transparent),
-                                center = moonC,
-                                radius = 36f
-                            ),
-                            radius = 36f,
-                            center = moonC
-                        )
-                        drawCircle(color = Color(0xFFE0E7FF), radius = 15f, center = moonC)
-                        drawCircle(color = skyColors[1], radius = 13f, center = Offset(moonC.x + 6f, moonC.y - 4f))
+                        val moon = Offset(w * 0.88f, h * 0.24f)
+                        drawCircle(Color(0xFFE0E7FF), radius = 11f, center = moon)
+                        drawCircle(Color(0xFF111C38), radius = 9.5f, center = Offset(moon.x + 4f, moon.y - 2.5f))
                     }
                 }
             }
 
-            // Foreground Weather Telemetry Overlay inside the Animated Scene
-            Row(
+            Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .fillMaxWidth()
+                    .padding(horizontal = 17.dp, vertical = 15.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = weather.locationName.uppercase(),
-                        color = Color(0xCCBAE6FD),
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
-                        maxLines = 1
-                    )
-                    Spacer(Modifier.height(2.dp))
+                // Top Row: Location + Live Verified Badge + Refresh
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (weather.isLiveApiVerified) Color(0xFF34D399) else Color(0xFFFBBF24))
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "${weather.locationName} · ${weather.conditionLabel}",
+                            color = Color.White.copy(alpha = 0.92f),
+                            fontSize = 11.8.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0x29FFFFFF))
+                            .liquidBounceClick(onClick = onRefreshLiveWeather)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (weather.isLiveApiVerified) "LIVE ${weather.updatedAtWib} ↻" else "Muat Live ↻",
+                            color = Color.White,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+
+                // Middle Row: Temperature + Heat Index + Humidity + Wind + UV
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
-                            text = "${"%.1f".format(weather.tempC).replace('.', ',')}°C",
+                            text = "${Fmt.dec1(weather.tempC)}°C",
                             color = Color.White,
-                            fontSize = 28.sp,
+                            fontSize = 27.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(10.dp))
                         Text(
-                            text = weather.conditionLabel,
-                            color = Color(0xFFE2E8F0),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            text = "Terasa ${Fmt.dec1(weather.feelsLikeHeatIndexC)}° · RH ${weather.humidityPct}% · Angin ${Fmt.dec1(weather.windKmh)} km/j",
+                            color = Color.White.copy(alpha = 0.86f),
+                            fontSize = 11.2.sp,
                             modifier = Modifier.padding(bottom = 4.dp),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Terasa ${"%.1f".format(weather.feelsLikeHeatIndexC).replace('.', ',')}°C · RH ${weather.humidityPct}% · Angin ${"%.1f".format(weather.windKmh).replace('.', ',')} km/j · PM2.5 ${weather.pm25UgM3}",
-                        color = Color(0xFFCBD5E1),
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // 3 Direct Exercise Physiology Impact Chips (Pace, HR Ceiling, Hydration)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    WeatherImpactChip(
+                        label = "Pace Lari Z2",
+                        value = "+${weather.paceAdjustmentSecPerKm} dtk/km",
+                        modifier = Modifier.weight(1f)
+                    )
+                    WeatherImpactChip(
+                        label = "Koreksi Plafon HR",
+                        value = "${weather.hrDriftCorrectionBpm} bpm",
+                        modifier = Modifier.weight(1f)
+                    )
+                    WeatherImpactChip(
+                        label = "Hidrasi Sesi",
+                        value = "${weather.hydrationMlPerHour} ml/j",
+                        modifier = Modifier.weight(1f)
                     )
                 }
 
-                Column(horizontalAlignment = Alignment.End) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0x55000000))
-                            .border(1.dp, Color(0x5538BDF8), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 9.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = "HR Drift ${weather.hrDriftCorrectionBpm} bpm",
-                            color = Color(0xFF7DD3FC),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
-                }
+                Spacer(Modifier.height(8.dp))
+
+                // Direct Actionable Guidance for Today's Run / Outdoor Tennis
+                Text(
+                    text = weather.sportImpactHeadline,
+                    color = Color.White.copy(alpha = 0.90f),
+                    fontSize = 11.2.sp,
+                    lineHeight = 16.sp
+                )
             }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        // FP-03 Physiological Heat & Humidity Note + Interactive 120fps Condition Switcher
-        Text(
-            text = weather.efWeatherAdjustedNote,
-            color = p.textSecondary,
-            fontSize = 12.sp,
-            lineHeight = 17.sp
-        )
-
-        Spacer(Modifier.height(8.dp))
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            UiPill(
-                text = "Sync Live",
-                tone = SemanticTone.RECOVERY,
-                onClick = onRefreshLiveWeather
-            )
-            UiPill(
-                text = "Cerah",
-                tone = SemanticTone.RECOVERY,
-                selected = weather.condition == WeatherCondition.CERAH_BERAWAN,
-                onClick = { onSelectPreviewCondition(WeatherCondition.CERAH_BERAWAN) }
-            )
-            UiPill(
-                text = "Terik",
-                tone = SemanticTone.CONTEXT,
-                selected = weather.condition == WeatherCondition.PANAS_TERIK,
-                onClick = { onSelectPreviewCondition(WeatherCondition.PANAS_TERIK) }
-            )
-            UiPill(
-                text = "Hujan",
-                tone = SemanticTone.SLEEP,
-                selected = weather.condition == WeatherCondition.HUJAN_TROPIS,
-                onClick = { onSelectPreviewCondition(WeatherCondition.HUJAN_TROPIS) }
-            )
-            UiPill(
-                text = "Malam",
-                tone = SemanticTone.SPORT,
-                selected = weather.condition == WeatherCondition.MALAM_SEJUK,
-                onClick = { onSelectPreviewCondition(WeatherCondition.MALAM_SEJUK) }
-            )
         }
     }
 }
 
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVolumetricCloud(
-    canvasW: Float,
-    canvasH: Float,
+@Composable
+private fun WeatherImpactChip(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0x26FFFFFF))
+            .padding(horizontal = 9.dp, vertical = 6.dp)
+    ) {
+        Text(label, color = Color.White.copy(alpha = 0.75f), fontSize = 9.8.sp, maxLines = 1)
+        Text(value, color = Color.White, fontSize = 12.2.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSoftCloud(
     baseX: Float,
     y: Float,
     scale: Float,
     alpha: Float
 ) {
     val col = Color.White.copy(alpha = alpha)
-    drawCircle(col, radius = 22f * scale, center = Offset(baseX, y))
-    drawCircle(col, radius = 28f * scale, center = Offset(baseX + 20f * scale, y - 6f * scale))
-    drawCircle(col, radius = 20f * scale, center = Offset(baseX + 42f * scale, y + 2f * scale))
+    drawCircle(col, radius = 20f * scale, center = Offset(baseX, y))
+    drawCircle(col, radius = 25f * scale, center = Offset(baseX + 18f * scale, y - 5f * scale))
+    drawCircle(col, radius = 18f * scale, center = Offset(baseX + 38f * scale, y + 2f * scale))
 }

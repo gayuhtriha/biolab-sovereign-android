@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,12 +20,6 @@ import id.gayuh.biolab.data.AndroidPassiveSensors
 import id.gayuh.biolab.ui.BiolabSovereignApp
 import id.gayuh.biolab.ui.BiolabViewModel
 
-/**
- * POCO F6 (`24069PC21G` · Snapdragon 8s Gen 3 · 120Hz AMOLED) Main Activity:
- * - Explicitly locks window display mode to the highest 120Hz refresh rate at native resolution
- * - Enables GPU Hardware Acceleration + Edge-to-Edge translucent bars
- * - Hosts Hardware BiometricPrompt (Fingerprint / Face) unlocking the AES-256-GCM Sovereign Keystore Vault
- */
 class MainActivity : FragmentActivity() {
 
     private val viewModel: BiolabViewModel by viewModels()
@@ -49,15 +44,13 @@ class MainActivity : FragmentActivity() {
                 onRequestVoiceMic = { launchVoiceWithPermission() },
                 onAuthenticateBiometricVault = { authenticateAndOpenVault() },
                 onOpenUsageStatsSettings = { AndroidPassiveSensors.openUsageAccessSettings(this) },
-                onOpenExternalUrl = { url -> openExternalBrowserUrl(url) }
+                onOpenExternalUrl = { url -> openExternalBrowserUrl(url) },
+                onOpenDownloadedPdf = { uriStr -> openDownloadedPdfUri(uriStr) },
+                onShareDownloadedPdf = { uriStr -> shareDownloadedPdfUri(uriStr) }
             )
         }
     }
 
-    /**
-     * Requests native 120Hz display refresh rate on POCO F6 HyperOS AMOLED panel
-     * so all AGSL shaders, weather particles, and spring physics render at 8.33ms frame budget.
-     */
     private fun requestHighRefreshRate120Hz() {
         window.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
         runCatching {
@@ -129,8 +122,8 @@ class MainActivity : FragmentActivity() {
         )
 
         val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Brankas Kedaulatan BioLab")
-            .setSubtitle("Verifikasi sidik jari POCO F6 untuk membuka token AES-256-GCM")
+            .setTitle("Brankas Gayuh Health")
+            .setSubtitle("Verifikasi biometrik perangkat untuk membuka pengaturan brankas")
             .setAllowedAuthenticators(
                 BiometricManager.Authenticators.BIOMETRIC_STRONG or
                     BiometricManager.Authenticators.DEVICE_CREDENTIAL
@@ -138,6 +131,31 @@ class MainActivity : FragmentActivity() {
             .build()
 
         prompt.authenticate(info)
+    }
+
+    private fun openDownloadedPdfUri(uriStr: String) {
+        runCatching {
+            val uri = Uri.parse(uriStr)
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/pdf")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(viewIntent)
+        }.onFailure {
+            Toast.makeText(this, "PDF tersimpan di folder Downloads/GayuhHealth", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun shareDownloadedPdfUri(uriStr: String) {
+        runCatching {
+            val uri = Uri.parse(uriStr)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/pdf"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(shareIntent, "Bagikan Laporan PDF"))
+        }
     }
 
     private fun openExternalBrowserUrl(url: String) {

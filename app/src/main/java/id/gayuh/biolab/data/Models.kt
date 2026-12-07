@@ -10,6 +10,26 @@ enum class MainSegment { HARI_INI, TREN_OLAHRAGA, JURNAL_LAB, MONITORING, MESIN_
 enum class SemanticTone { RECOVERY, SLEEP, SPORT, CONTEXT, ALERT }
 enum class WeatherCondition { CERAH_BERAWAN, PANAS_TERIK, HUJAN_TROPIS, MALAM_SEJUK }
 
+enum class DataOriginMode {
+    UNCONFIGURED_PREVIEW,
+    SQLITE_CACHED_REAL,
+    LIVE_CLOUD_GARMIN
+}
+
+@Immutable
+data class SyncProgressState(
+    val originMode: DataOriginMode = DataOriginMode.UNCONFIGURED_PREVIEW,
+    val isSyncing: Boolean = false,
+    val stepIndex: Int = 0,
+    val totalSteps: Int = 4,
+    val stepDetailText: String = "Menunggu sinkronisasi BioLab",
+    val pipelineRunningRemote: Boolean = false,
+    val latestSyncId: Int = 0,
+    val latestDataDate: String = "Belum tersinkron",
+    val lastCheckedWib: String = "Belum sinkron",
+    val errorBanner: String? = null
+)
+
 @Immutable
 data class DailyBiometricRow(
     val date: String,
@@ -26,7 +46,8 @@ data class DailyBiometricRow(
     val steps: Int,
     val trimp: Double,
     val screenOffWib: String? = null,
-    val excludedFromBaseline: Boolean = false
+    val excludedFromBaseline: Boolean = false,
+    val offWristSleep: Boolean = false
 )
 
 @Immutable
@@ -45,6 +66,115 @@ data class Baseline28Window(
     val stressLow: Int,
     val stressHigh: Int,
     val stepsMedian: Int
+)
+
+@Immutable
+data class ServerPhysiologyOverrides(
+    val ctl: Int? = null,
+    val atl: Int? = null,
+    val tsb: Int? = null,
+    val acwr: Double? = null,
+    val trimpToday: Double? = null,
+    val monotony: Double? = null,
+    val nadirHrBpm: Int? = null,
+    val hrvCvPct: Double? = null,
+    val lnRmssd: Double? = null,
+    val sleepDebtHours: Double? = null
+)
+
+@Immutable
+data class AdvancedPhysiologyMetrics(
+    val lnRmssd: Double = 0.0,
+    val hrvCv7dPct: Double = 0.0,
+    val autonomicStatus: String = "Menunggu data HRV",
+    val nadirSleepHrBpm: Int = 0,
+    val deepSleepMinutes: Int = 0,
+    val remSleepMinutes: Int = 0,
+    val lightSleepMinutes: Int = 0,
+    val deepSleepPct: Int = 0,
+    val remSleepPct: Int = 0,
+    val lightSleepPct: Int = 0,
+    val sleepReferenceDate: String? = null,
+    val lastNightOffWrist: Boolean = false,
+    val respirationSleepBrpm: Double = 0.0,
+    val ctlFitness42d: Int = 0,
+    val atlFatigue7d: Int = 0,
+    val tsbForm: Int = 0,
+    val monotony7d: Double = 0.0,
+    val weeklyStrainTrimp: Int = 0,
+    val estimatedVo2Max: Double = 0.0,
+    val aerobicEfficiencyFactor: Double = 0.0
+)
+
+/**
+ * 1:1 BioLab Web `petaPanasDetakJam` Matrix Schema (`7 Hari Sen..Min × 24 Jam 00..23`):
+ * Zero dummy matrix! Null until synced from real `petaPanasDetakJam` (or built from real synced Garmin days/activities),
+ * preserving `null` cells for hours when the watch was not worn!
+ */
+@Immutable
+data class HeartRateLensData(
+    val windowLabel: String,
+    val totalSamples: Int,
+    val calmestSummary: String?,
+    val mostActiveSummary: String?,
+    val medianBpmGrid: List<List<Int?>>,
+    val sampleCountGrid: List<List<Int>>
+)
+
+@Immutable
+data class HeartRateHeatmapMatrix(
+    val isLiveFromServer: Boolean = false,
+    val scaleThresholdsBpm: List<Int> = listOf(40, 75, 110),
+    val lens30Days: HeartRateLensData? = null,
+    val lensAllHistory: HeartRateLensData? = null
+)
+
+/**
+ * Honest N=1 Self-Experiment State synced from `n1StatusUji` (Zero fake "Stop Kopi 14.00 Hari 5/7"!).
+ */
+@Immutable
+data class ActiveN1TrialState(
+    val isActive: Boolean = false,
+    val trialId: String? = null,
+    val title: String = "",
+    val completedDays: Int = 0,
+    val targetDays: Int = 7,
+    val statusText: String = "Tidak ada uji mandiri yang sedang berjalan saat ini."
+)
+
+@Immutable
+data class PdfReportMeta(
+    val id: String,
+    val label: String,
+    val periodText: String?,
+    val fileName: String,
+    val downloadUrl: String? = null
+)
+
+@Immutable
+data class PdfDownloadCenterState(
+    val lastPublishedText: String? = null,
+    val activeDownloadingId: String? = null,
+    val statusMessage: String = "",
+    val lastDownloadedUriString: String? = null,
+    val lastDownloadedFileName: String? = null,
+    val reports: List<PdfReportMeta> = listOf(
+        PdfReportMeta("mingguan", "Laporan 7 Hari", "7 hari terakhir", "Gayuh-BioLab-Laporan-7Hari.pdf"),
+        PdfReportMeta("bulanan", "Laporan Sebulan", "Agregat 30 hari", "Gayuh-BioLab-Laporan-Bulanan.pdf"),
+        PdfReportMeta("dokter", "Ringkasan Dokter", "Rekam fisiologi & MCU", "Gayuh-BioLab-Ringkasan-Dokter.pdf")
+    )
+)
+
+@Immutable
+data class LiveAnsweringLlmState(
+    val modelId: String = "gemini-2.5-flash",
+    val friendlyName: String = "Gemini 2.5 Flash",
+    val providerLabel: String = "GOOGLE GEMINI",
+    val routeLabel: String = "Siap",
+    val isGenerating: Boolean = false,
+    val isFallback: Boolean = false,
+    val lastTtfbMs: Long = 0L,
+    val liveTokPerSec: Double = 0.0
 )
 
 @Immutable
@@ -67,11 +197,11 @@ data class SportSessionRecord(
     val id: String,
     val date: String,
     val startWib: String,
-    val category: String, // "lari" | "tenis" | "lainnya"
+    val category: String,
     val badge: String,
     val title: String,
     val durationMinutes: Double,
-    val distanceKm: Double?, // null for racket/tennis per BioLab Step 0.7
+    val distanceKm: Double?,
     val pacePerKm: String?,
     val baselinePacePerKm: String?,
     val avgHr: Int,
@@ -84,6 +214,7 @@ data class SportSessionRecord(
     val verticalOscCm: Double? = null,
     val verticalRatioPct: Double? = null,
     val elevationGainM: Int? = null,
+    val caloriesKcal: Int? = null,
     val aerobicTe: Double? = null,
     val anaerobicTe: Double? = null,
     val efficiencyFactor: Double?,
@@ -145,38 +276,40 @@ data class ScientificRadarSummary(
     val f08SpeedMatchedEfDeltaPct: Double
 )
 
-// Live Animated Android Weather & Purwokerto Micro-Atmosphere Telemetry
 @Immutable
 data class LiveWeatherTelemetry(
     val locationName: String = "Purwokerto · Banyumas",
+    val isLiveApiVerified: Boolean = false,
     val condition: WeatherCondition = WeatherCondition.CERAH_BERAWAN,
-    val conditionLabel: String = "Cerah Berawan Tropis",
-    val tempC: Double = 28.4,
-    val feelsLikeHeatIndexC: Double = 31.2,
-    val humidityPct: Int = 78,
-    val windKmh: Double = 9.4,
-    val uvIndex: Double = 6.2,
-    val pm25UgM3: Int = 18,
-    val hrDriftCorrectionBpm: Int = -3,
-    val efWeatherAdjustedNote: String = "Koreksi termal FP-03 aktif: kompensasi -3 bpm pada HR lari & tenis luar ruang",
-    val updatedAtWib: String = "Baru saja"
+    val conditionLabel: String = "Memuat Cuaca Live...",
+    val tempC: Double = 27.0,
+    val feelsLikeHeatIndexC: Double = 31.0,
+    val humidityPct: Int = 82,
+    val precipMm: Double = 0.0,
+    val windKmh: Double = 4.0,
+    val uvIndex: Double = 1.0,
+    val hrDriftCorrectionBpm: Int = -4,
+    val paceAdjustmentSecPerKm: Int = 6,
+    val hydrationMlPerHour: Int = 700,
+    val courtAndRoadStatus: String = "Menunggu pembaruan cuaca live...",
+    val sportImpactHeadline: String = "Menarik data suhu & kelembapan live Purwokerto dari Open-Meteo...",
+    val updatedAtWib: String = "Memuat..."
 )
 
-// Complete Web Parity Cards Bundle (gayuh-biolab.pages.dev Full Feature Set)
 @Immutable
 data class StepsAndAmbientSummary(
-    val stepsToday: Int = 9640,
+    val stepsToday: Int = 0,
     val stepGoal: Int = 10000,
-    val distanceKm: Double = 7.42,
-    val caloriesTotal: Int = 2340,
-    val caloriesActive: Int = 580,
-    val floorsAscended: Int = 9,
-    val moderateMinutes: Int = 38,
-    val vigorousMinutes: Int = 24,
-    val ambientStrainScore: Double = 3.8,
-    val ambientStatusLabel: String = "Terkendali · Rileks",
-    val nightCompleteness: String = "PENUH",
-    val dayCompletenessPct: Int = 96
+    val distanceKm: Double = 0.0,
+    val caloriesTotal: Int = 0,
+    val caloriesActive: Int = 0,
+    val floorsAscended: Int = 0,
+    val moderateMinutes: Int = 0,
+    val vigorousMinutes: Int = 0,
+    val ambientStrainScore: Double = 0.0,
+    val ambientStatusLabel: String = "—",
+    val nightCompleteness: String = "—",
+    val dayCompletenessPct: Int = 0
 )
 
 @Immutable
@@ -200,65 +333,32 @@ data class AllTimeRecordItem(
 )
 
 @Immutable
-data class GlossaryTermItem(
-    val term: String,
-    val plainMeaning: String
-)
-
-@Immutable
 data class WebParityExtraBundle(
     val stepsAmbient: StepsAndAmbientSummary = StepsAndAmbientSummary(),
-    val briefMalamTargetWib: String = "22.15 – 22.45 WIB",
-    val briefMalamHeadline: String = "Hutang tidur sangat rendah (0,21 jam). Tidur sebelum 22.45 WIB menjaga fase Deep >105 mnt.",
+    val heartRateMatrix: HeartRateHeatmapMatrix = HeartRateHeatmapMatrix(),
+    val serverOverrides: ServerPhysiologyOverrides = ServerPhysiologyOverrides(),
+    val n1Trial: ActiveN1TrialState = ActiveN1TrialState(),
+    val briefMalamTargetWib: String = "",
+    val briefMalamHeadline: String = "",
     val pelatihTidurNeedHours: Double = 7.5,
-    val sri14Days: Double = 88.4,
-    val socialJetlagMinutes: Int = 18,
-    val pitaHrv7NightAvgMs: Double = 62.4,
-    val pitaHrvNormalBand: String = "58 – 65 ms",
-    val pitaHrvLnRmssd: Double = 4.13,
-    val pitaHrvCvPct: Double = 4.6,
-    val hrMalamMedianBpm: Int = 51,
-    val hrMalamLowestBpm: Int = 47,
-    val kerataanMingguMonotony: Double = 1.24,
-    val kerataanPercentile: String = "Persentil ke-38 pribadi (variasi sehat, tidak monoton)",
-    val overreachingSaturationActive: Boolean = false,
-    val overreachingConditionsMet: String = "0 dari 3 syarat kejenuhan parasimpatik",
-    val polaWawasanItems: List<String> = listOf(
-        "Stop kafein sebelum 14.00 WIB berkorelasi r = +0,62 dengan HRV malam +4,1 ms",
-        "Tenis malam selesai sebelum 21.00 WIB menjaga RHR H+1 tetap <= 53 bpm",
-        "Layar POCO F6 mati sebelum 22.40 WIB memangkas latensi tidur ke 11 menit"
-    ),
-    val rencanaPekanIniSummary: String = "Target pekan ini: 2x Lari Basis Z2 (35–45 mnt), 1x Tenis Malam (<21.00 WIB), 1x Lari Tempo Z3 (~85 TRIMP).",
-    val petaPengaruhTidurSummary: String = "Tidur >= 7,4 jam menaikkan Efficiency Factor lari keesokan pagi rata-rata +2,6%.",
-    val monthlyMedians: List<MonthlyMedianRow> = listOf(
-        MonthlyMedianRow("Desember 2026", 7, 63, 53, 7.5, 9640, "HRV +2 ms · RHR -1 bpm", true),
-        MonthlyMedianRow("November 2026", 30, 61, 54, 7.3, 9180, "HRV +2 ms · Tidur +0,2j", true),
-        MonthlyMedianRow("Oktober 2026", 31, 59, 55, 7.1, 8740, "Baseline awal musim", true)
-    ),
-    val allTimeRecords: List<AllTimeRecordItem> = listOf(
-        AllTimeRecordItem("HRV Malam Tertinggi", "71 ms", "18 Nov 2026", SemanticTone.RECOVERY),
-        AllTimeRecordItem("Detak Istirahat Terendah", "49 bpm", "22 Nov 2026", SemanticTone.RECOVERY),
-        AllTimeRecordItem("Skor Tidur Terbaik", "94 / 100", "15 Nov 2026", SemanticTone.SLEEP),
-        AllTimeRecordItem("Langkah Harian Tertinggi", "18.420 langkah", "9 Okt 2026", SemanticTone.SPORT),
-        AllTimeRecordItem("Efficiency Factor Lari", "1,54", "28 Nov 2026", SemanticTone.SPORT),
-        AllTimeRecordItem("Body Battery Puncak", "98 / 100", "16 Nov 2026", SemanticTone.RECOVERY)
-    ),
-    val glossaryTerms: List<GlossaryTermItem> = listOf(
-        GlossaryTermItem("HRV Malam (ms)", "Variasi jeda antar-detak jantung saat tidur; makin tinggi di dalam pita pribadimu menandakan sistem saraf makin pulih."),
-        GlossaryTermItem("ACWR Uncoupled", "Perbandingan beban latihan 7 hari terakhir terhadap rata-rata 21 hari sebelumnya; zona aman berada di 0,80–1,30."),
-        GlossaryTermItem("Efficiency Factor (EF)", "Kecepatan atau daya lari dibagi detak jantung; kenaikan EF berarti mesin aerobik makin hemat energi."),
-        GlossaryTermItem("TSB (Form Latihan)", "Keseimbangan kebugaran dikurangi kelelahan akut; nilai positif berarti kaki segar untuk sesi kualitas."),
-        GlossaryTermItem("Beban Luar Olahraga", "Akumulasi stres & aktivitas harian di luar sesi olahraga Garmin (kerja, jalan kaki, cuaca panas).")
-    )
+    val sri14Days: Double? = null,
+    val socialJetlagMinutes: Int? = null,
+    val pitaHrv7NightAvgMs: Double? = null,
+    val pitaHrvNormalBand: String = "",
+    val pitaHrvLnRmssd: Double? = null,
+    val pitaHrvCvPct: Double? = null,
+    val hrMalamMedianBpm: Int? = null,
+    val hrMalamLowestBpm: Int? = null,
+    val kerataanMingguMonotony: Double? = null,
+    val kerataanPercentile: String = "",
+    val rencanaPekanIniSummary: String = "",
+    val monthlyMedians: List<MonthlyMedianRow> = emptyList(),
+    val allTimeRecords: List<AllTimeRecordItem> = emptyList()
 )
-
-// ============================================================================
-// DEDICATED MONITORING TAB MODELS (AI Models, Tokens, Supabase & Cloudflare)
-// ============================================================================
 
 @Immutable
 data class ActiveCortexRoster(
-    val leadModel: String = "gemini-2.5-pro",
+    val leadModel: String = "gemini-2.5-flash",
     val criticModel: String = "claude-sonnet-4-20250514",
     val scoutModel: String = "gemini-2.5-flash",
     val fallbackEdgeModel: String = "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
@@ -304,114 +404,71 @@ data class TurnTokenLedgerEntry(
     val latencyMs: Long,
     val status: String,
     val verified: Boolean,
-    val summary: String
+    val summary: String,
+    val costUsd: Double = 0.0
 )
 
 @Immutable
 data class SupabaseMonitorState(
     val projectRef: String = "nwuuyaknehmncknhxhih",
     val region: String = "ap-southeast-1 (Singapura)",
-    val reachable: Boolean = true,
-    val rttMs: Long = 38L,
-    val antiPauseHeartbeat: Boolean = true,
+    val reachable: Boolean = false,
+    val vaultUnlocked: Boolean = false,
+    val rttMs: Long = 0L,
     val dnaVersion: Int = 3,
-    val activeModelsCount: Int = 5,
-    val providersEncryptedCount: Int = 4,
-    val auditRowsSampled: Int = 40,
-    val habitsCount: Int = 12,
-    val entitiesCount: Int = 8,
-    val biolabRowsRecent: Int = 7,
+    val activeModelsCount: Int = 0,
+    val providersEncryptedCount: Int = 0,
+    val habitsCount: Int = 0,
+    val entitiesCount: Int = 0,
+    val biolabRowsRecent: Int = 0,
     val hnswVectorDim: Int = 1024,
-    val lastCheckedWib: String = "Baru saja"
+    val lastCheckedWib: String = "Belum dicek"
 )
 
 @Immutable
 data class CloudflareMonitorState(
-    val accountTag: String = "35a5d74f...c1fc",
-    val edgeColo: String = "SIN / CGK Edge",
-    val nexusPagesReachable: Boolean = true,
-    val nexusRttMs: Long = 29L,
+    val edgeColo: String = "Memindai Edge...",
+    val nexusPagesReachable: Boolean = false,
+    val nexusRttMs: Long = 0L,
     val wssConnected: Boolean = false,
-    val wssRttMs: Long = 31L,
-    val wssRttHistory: List<Long> = listOf(34L, 31L, 29L, 32L, 30L, 28L, 31L),
-    val kvBiolabSynced: Boolean = true,
-    val kvLastMetricDate: String = "2026-12-07",
-    val biolabPagesReachable: Boolean = true,
-    val biolabRttMs: Long = 33L,
+    val wssRttMs: Long = 0L,
+    val wssRttHistory: List<Long> = emptyList(),
+    val kvBiolabSynced: Boolean = false,
+    val kvLastMetricDate: String = "—",
+    val biolabPagesReachable: Boolean = false,
+    val biolabRttMs: Long = 0L,
     val r2VaultBucket: String = "tricore-nexus-vault",
-    val r2ManifestPresent: Boolean = true,
-    val r2ManifestBytes: Long = 184320L,
-    val latestSyncId: Int = 93,
-    val cronWorkerName: String = "tricore-nexus-cron",
-    val cronWorkerReachable: Boolean = true,
-    val cronRttMs: Long = 27L,
-    val cronDispatchReady: Boolean = true,
-    val cronSchedulesWib: List<String> = listOf("07:45 WIB", "12:30 WIB", "18:00 WIB", "23:30 WIB"),
-    val nextCronScheduleWib: String = "18:00 WIB",
-    val nextCronCountdownText: String = "3j 06m lagi"
+    val r2ManifestPresent: Boolean = false,
+    val r2ManifestBytes: Long = 0L,
+    val latestSyncId: Int = 0,
+    val cronWorkerReachable: Boolean = false,
+    val cronRttMs: Long = 0L,
+    val cronDispatchReady: Boolean = false,
+    val nextCronScheduleWib: String = "23:30 WIB",
+    val nextCronCountdownText: String = "—"
 )
 
 @Immutable
 data class EcosystemMonitoringSnapshot(
     val isProbing: Boolean = false,
-    val lastProbeWib: String = "Baru saja",
+    val lastProbeWib: String = "Belum dipindai",
     val activeRoster: ActiveCortexRoster = ActiveCortexRoster(),
-    val sessionPromptTokens: Int = 1840,
-    val sessionCompletionTokens: Int = 620,
-    val total24hPromptTokens: Int = 14820,
-    val total24hCompletionTokens: Int = 5390,
-    val liveStreamTokensPerSec: Double = 48.5,
-    val lastTurnTtfbMs: Long = 195L,
-    val frontierModels: List<FrontierModelTelemetry> = listOf(
-        FrontierModelTelemetry("gemini-2.5-pro", "gemini", "PRO_SCALE", 1365, 97, 91, 96.4, true, true),
-        FrontierModelTelemetry("claude-sonnet-4-20250514", "claude", "PRO_SCALE", 1352, 96, 89, 95.1, true, true),
-        FrontierModelTelemetry("gemini-2.5-flash", "gemini", "PRO_SCALE", 1318, 92, 99, 94.8, true, true),
-        FrontierModelTelemetry("gpt-4.1", "openai", "HYBRID_CREDITS", 1330, 95, 90, 93.2, true, true),
-        FrontierModelTelemetry("@cf/meta/llama-3.3-70b-instruct-fp8-fast", "cloudflare_ai", "EDGE_NATIVE", 1260, 88, 98, 90.5, true, true)
-    ),
-    val providerQuotas: List<ProviderTokenQuota> = listOf(
-        ProviderTokenQuota("gemini", "PRO_SCALE", 1_000_000, 962_400, true, true, null),
-        ProviderTokenQuota("claude", "PRO_SCALE", 400_000, 381_200, true, true, null),
-        ProviderTokenQuota("openai", "HYBRID_CREDITS", 500_000, 474_900, true, true, null),
-        ProviderTokenQuota("openrouter_fallback", "HYBRID_CREDITS", 300_000, 295_000, true, true, null)
-    ),
-    val turnLedger: List<TurnTokenLedgerEntry> = listOf(
-        TurnTokenLedgerEntry(
-            id = "led_1",
-            timestampWib = "14:45 WIB",
-            traceId = "wss_93f4a1",
-            leadModel = "gemini-2.5-pro",
-            criticModel = "claude-sonnet-4-20250514",
-            promptTokens = 1840,
-            completionTokens = 620,
-            totalTokens = 2460,
-            tokensPerSec = 51.2,
-            latencyMs = 1420L,
-            status = "OK",
-            verified = true,
-            summary = "Sidang 3-Cortex Direct: verifikasi kesiapan 88, HRV 64 ms, & jadwal latihan sore"
-        ),
-        TurnTokenLedgerEntry(
-            id = "led_2",
-            timestampWib = "12:30 WIB",
-            traceId = "biocron_1230",
-            leadModel = "tricore-nexus-cron",
-            criticModel = "verification-gate",
-            promptTokens = 0,
-            completionTokens = 0,
-            totalTokens = 0,
-            tokensPerSec = 0.0,
-            latencyMs = 310L,
-            status = "OK",
-            verified = true,
-            summary = "Precision Cron 12:30 WIB -> workflow_dispatch Garmin Sync #93 lulus SHA-256"
-        )
-    ),
+    val sessionPromptTokens: Int = 0,
+    val sessionCompletionTokens: Int = 0,
+    val total24hPromptTokens: Int = 0,
+    val total24hCompletionTokens: Int = 0,
+    val sessionCostUsd: Double = 0.0,
+    val cumulativeCostUsd: Double = 0.0,
+    val liveStreamTokensPerSec: Double = 0.0,
+    val lastTurnTtfbMs: Long = 0L,
+    val diagnosticIssues: List<String> = emptyList(),
+    val frontierModels: List<FrontierModelTelemetry> = emptyList(),
+    val providerQuotas: List<ProviderTokenQuota> = emptyList(),
+    val turnLedger: List<TurnTokenLedgerEntry> = emptyList(),
     val supabase: SupabaseMonitorState = SupabaseMonitorState(),
     val cloudflare: CloudflareMonitorState = CloudflareMonitorState()
 )
 
-// Dynamic Visual Blocks inside 3-Cortex Direct Conversational Card
 sealed class ChatVisualBlock {
     @Immutable
     data class CorrelationBars(
@@ -466,9 +523,12 @@ data class ChatTurnUiModel(
     val isUser: Boolean,
     val text: String,
     val ttsPlain: String = "",
-    val badge: String = "3-Cortex Direct",
+    val badge: String = "Gemini 2.5 Flash",
+    val routeTag: String = "",
     val tone: SemanticTone = SemanticTone.SPORT,
     val isStreaming: Boolean = false,
+    val requiresVaultSetup: Boolean = false,
+    val loggedContextTag: String? = null,
     val visualBlock: ChatVisualBlock? = null,
     val followUps: List<String> = emptyList(),
     val councilBadge: String? = null,
