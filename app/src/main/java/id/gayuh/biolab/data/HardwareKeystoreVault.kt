@@ -9,7 +9,7 @@ import javax.crypto.spec.SecretKeySpec
 
 /**
  * Hardware-backed Android Keystore AES-256-GCM credential vault, HMAC-SHA256 signer,
- * accurate per-model token & USD cost tracker, preferred AI model selector, and Neural TTS settings.
+ * Tri-Core Nexus v1.2 cached/uncached token & USD cost tracker, specialist AI model selector, and Neural TTS settings.
  */
 class HardwareKeystoreVault(context: Context) {
 
@@ -61,7 +61,6 @@ class HardwareKeystoreVault(context: Context) {
         get() = prefs.getString(KEY_HMAC_SECRET, "")?.trim() ?: ""
         set(value) = prefs.edit().putString(KEY_HMAC_SECRET, value.trim()).apply()
 
-    // Optional locally cached encrypted provider keys (allows <350ms direct SSE fast-lane if filled!)
     fun getLocalProviderKey(provider: String): String =
         prefs.getString("local_api_key_${provider.lowercase()}", "")?.trim() ?: ""
 
@@ -70,11 +69,20 @@ class HardwareKeystoreVault(context: Context) {
     }
 
     /**
-     * Preferred Frontier Model ID ("gemini-2.5-flash" default for instant low-latency response without 404 fallback!)
+     * Preferred v1.2 Specialist Model ID ("claude-haiku-5-5" default; auto-migrates any retired pre-v1.2 ID!)
      */
     var preferredModelId: String
-        get() = prefs.getString(KEY_PREFERRED_MODEL, "gemini-2.5-flash") ?: "gemini-2.5-flash"
-        set(value) = prefs.edit().putString(KEY_PREFERRED_MODEL, value).apply()
+        get() {
+            val raw = prefs.getString(KEY_PREFERRED_MODEL, "claude-haiku-5-5") ?: "claude-haiku-5-5"
+            return if (AiTextCleaner.isRetiredOrLockedModel(raw)) {
+                val upgraded = AiTextCleaner.normalizeToV12Model(raw)
+                prefs.edit().putString(KEY_PREFERRED_MODEL, upgraded).apply()
+                upgraded
+            } else {
+                raw
+            }
+        }
+        set(value) = prefs.edit().putString(KEY_PREFERRED_MODEL, AiTextCleaner.normalizeToV12Model(value)).apply()
 
     var sleepNeedHours: Double
         get() = prefs.getFloat(KEY_SLEEP_NEED, 7.5f).toDouble()
@@ -116,10 +124,13 @@ class HardwareKeystoreVault(context: Context) {
         get() = prefs.getFloat(KEY_TTS_PITCH, 1.0f).coerceIn(0.75f, 1.30f)
         set(value) = prefs.edit().putFloat(KEY_TTS_PITCH, value.coerceIn(0.75f, 1.30f)).apply()
 
-    // Fresh v1.5 honest token & USD cost accumulators (resets earlier inflated v1.4 numbers to 0!)
     var total24hPromptTokens: Int
         get() = prefs.getInt(KEY_PROMPT_TOKENS_V15, 0)
         set(value) = prefs.edit().putInt(KEY_PROMPT_TOKENS_V15, value).apply()
+
+    var total24hCachedTokens: Int
+        get() = prefs.getInt(KEY_CACHED_TOKENS_V151, 0)
+        set(value) = prefs.edit().putInt(KEY_CACHED_TOKENS_V151, value).apply()
 
     var total24hCompletionTokens: Int
         get() = prefs.getInt(KEY_COMPLETION_TOKENS_V15, 0)
@@ -132,13 +143,20 @@ class HardwareKeystoreVault(context: Context) {
     fun getProviderTotalTokens(provider: String): Int =
         prefs.getInt("prov_tok_v15_${provider.lowercase()}", 0)
 
-    fun recordAccurateTurnUsage(modelId: String, promptTokens: Int, completionTokens: Int) {
+    fun recordAccurateTurnUsage(
+        modelId: String,
+        promptTokens: Int,
+        completionTokens: Int,
+        cachedPromptTokens: Int = 0
+    ) {
         val pClean = promptTokens.coerceAtLeast(0)
         val cClean = completionTokens.coerceAtLeast(0)
+        val cacheClean = cachedPromptTokens.coerceIn(0, pClean)
         total24hPromptTokens = (total24hPromptTokens + pClean).coerceAtLeast(0)
+        total24hCachedTokens = (total24hCachedTokens + cacheClean).coerceAtLeast(0)
         total24hCompletionTokens = (total24hCompletionTokens + cClean).coerceAtLeast(0)
 
-        val usd = AiTextCleaner.computeModelCostUsd(modelId, pClean, cClean)
+        val usd = AiTextCleaner.computeModelCostUsd(modelId, pClean, cClean, cacheClean)
         val micros = (usd * 1_000_000.0).toLong().coerceAtLeast(0L)
         totalCumulativeCostUsdMicros += micros
 
@@ -150,6 +168,7 @@ class HardwareKeystoreVault(context: Context) {
     fun resetAllTokenAndCostCounters() {
         val ed = prefs.edit()
             .putInt(KEY_PROMPT_TOKENS_V15, 0)
+            .putInt(KEY_CACHED_TOKENS_V151, 0)
             .putInt(KEY_COMPLETION_TOKENS_V15, 0)
             .putLong(KEY_COST_USD_MICROS_V15, 0L)
         listOf("gemini", "claude", "openai", "cloudflare_free", "other").forEach { p ->
@@ -199,7 +218,7 @@ class HardwareKeystoreVault(context: Context) {
         private const val KEY_GITHUB_REPO = "github_repo_slug"
         private const val KEY_BIOLAB_TOKEN = "biolab_sync_token"
         private const val KEY_HMAC_SECRET = "device_hmac_secret"
-        private const val KEY_PREFERRED_MODEL = "preferred_frontier_model_v15"
+        private const val KEY_PREFERRED_MODEL = "preferred_frontier_model_v151"
         private const val KEY_SLEEP_NEED = "sleep_need_hours"
         private const val KEY_DND_THRESHOLD = "auto_dnd_threshold"
         private const val KEY_UNHINGED_FREE_AI = "unhinged_free_ai_mode"
@@ -211,6 +230,7 @@ class HardwareKeystoreVault(context: Context) {
         private const val KEY_TTS_RATE = "tts_speech_rate"
         private const val KEY_TTS_PITCH = "tts_pitch"
         private const val KEY_PROMPT_TOKENS_V15 = "prompt_tokens_v15"
+        private const val KEY_CACHED_TOKENS_V151 = "cached_tokens_v151"
         private const val KEY_COMPLETION_TOKENS_V15 = "completion_tokens_v15"
         private const val KEY_COST_USD_MICROS_V15 = "cost_usd_micros_v15"
     }

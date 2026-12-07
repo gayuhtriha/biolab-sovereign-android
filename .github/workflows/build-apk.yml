@@ -47,7 +47,7 @@ jobs:
           mkdir -p dist_apk
           SHORT_SHA="${GITHUB_SHA::7}"
           cp app/build/outputs/apk/release/app-release.apk "dist_apk/Gayuh-Health-latest.apk"
-          cp app/build/outputs/apk/release/app-release.apk "dist_apk/Gayuh-Health-v1.5.0-${SHORT_SHA}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist_apk/Gayuh-Health-v1.5.1-${SHORT_SHA}.apk"
           ls -lh dist_apk/
 
       - name: Publish Direct .APK to GitHub Releases
@@ -63,12 +63,12 @@ jobs:
           git push -f origin "${TAG_NAME}"
 
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
-            gh release upload "${TAG_NAME}" dist_apk/Gayuh-Health-latest.apk "dist_apk/Gayuh-Health-v1.5.0-${SHORT_SHA}.apk" --clobber
-            gh release edit "${TAG_NAME}" --title "Gayuh Health v1.5.0 (${SHORT_SHA})" --notes "Unduh langsung file .apk: Gayuh-Health-latest.apk — ${NOTE}"
+            gh release upload "${TAG_NAME}" dist_apk/Gayuh-Health-latest.apk "dist_apk/Gayuh-Health-v1.5.1-${SHORT_SHA}.apk" --clobber
+            gh release edit "${TAG_NAME}" --title "Gayuh Health v1.5.1 (${SHORT_SHA})" --notes "Unduh langsung file .apk: Gayuh-Health-latest.apk — ${NOTE}"
           else
             gh release create "${TAG_NAME}" \
               dist_apk/Gayuh-Health-latest.apk \
-              "dist_apk/Gayuh-Health-v1.5.0-${SHORT_SHA}.apk" \
-              --title "Gayuh Health v1.5.0 (${SHORT_SHA})" \
+              "dist_apk/Gayuh-Health-v1.5.1-${SHORT_SHA}.apk" \
+              --title "Gayuh Health v1.5.1 (${SHORT_SHA})" \
               --notes "Unduh langsung file .apk: Gayuh-Health-latest.apk — ${NOTE}"
           fi

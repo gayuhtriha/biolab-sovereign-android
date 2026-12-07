@@ -366,11 +366,11 @@ class BiolabSyncRepository(
                         put("parts", buildJsonArray { add(buildJsonObject { put("text", JsonPrimitive("ping")) }) })
                     })
                 })
-                put("generationConfig", buildJsonObject { put("maxOutputTokens", JsonPrimitive(4)) })
+                put("generationConfig", buildJsonObject { put("maxOutputTokens", JsonPrimitive(6)) })
             }.toString()
 
             val req = Request.Builder()
-                .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
+                .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent")
                 .header("x-goog-api-key", key)
                 .post(payload.toRequestBody(jsonMedia))
                 .build()
@@ -378,7 +378,7 @@ class BiolabSyncRepository(
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 when {
-                    resp.isSuccessful -> Triple(true, true, "gemini-2.5-flash merespons normal")
+                    resp.isSuccessful -> Triple(true, true, "gemini-3.5-flash-lite Tier-0 aktif")
                     resp.code == 429 -> Triple(true, false, "Rate limit / kuota gratis penuh (HTTP 429)")
                     resp.code == 400 || resp.code == 403 -> {
                         if (raw.contains("API_KEY_INVALID", true) || raw.contains("invalid", true)) {
@@ -398,7 +398,7 @@ class BiolabSyncRepository(
             .get()
             .build()
         httpClient.newCall(req).execute().use { r ->
-            return if (r.isSuccessful) Triple(true, true, "Daftar model Gemini terverifikasi")
+            return if (r.isSuccessful) Triple(true, true, "Daftar model Gemini 3.5 terverifikasi")
             else Triple(false, false, "Ditolak Google AI (HTTP ${r.code})")
         }
     }
@@ -406,14 +406,15 @@ class BiolabSyncRepository(
     private fun testLiveOpenAiKey(key: String): Triple<Boolean, Boolean, String> {
         return runCatching {
             val payload = buildJsonObject {
-                put("model", JsonPrimitive("gpt-4o-mini"))
+                put("model", JsonPrimitive("gpt-6-luna"))
                 put("messages", buildJsonArray {
                     add(buildJsonObject {
                         put("role", JsonPrimitive("user"))
                         put("content", JsonPrimitive("ping"))
                     })
                 })
-                put("max_tokens", JsonPrimitive(4))
+                put("reasoning_effort", JsonPrimitive("none"))
+                put("max_completion_tokens", JsonPrimitive(8))
             }.toString()
 
             val req = Request.Builder()
@@ -425,12 +426,23 @@ class BiolabSyncRepository(
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 when {
-                    resp.isSuccessful -> Triple(true, true, "Inference OpenAI aktif")
+                    resp.isSuccessful -> Triple(true, true, "Inference gpt-6-luna aktif")
                     resp.code == 401 -> Triple(false, false, "Secret key OpenAI tidak sah / dicabut (401)")
                     resp.code == 429 -> {
                         val noQuota = raw.contains("insufficient_quota", true) || raw.contains("billing", true)
                         if (noQuota) Triple(true, false, "Saldo kredit Billing OpenAI habis")
                         else Triple(true, true, "Key aktif (batas RPM sesaat)")
+                    }
+                    resp.code == 404 || resp.code == 400 -> {
+                        val mReq = Request.Builder()
+                            .url("https://api.openai.com/v1/models")
+                            .header("Authorization", "Bearer $key")
+                            .get()
+                            .build()
+                        httpClient.newCall(mReq).execute().use { mr ->
+                            if (mr.isSuccessful) Triple(true, true, "Katalog model OpenAI terverifikasi")
+                            else Triple(false, false, "HTTP ${mr.code} dari OpenAI")
+                        }
                     }
                     else -> Triple(false, false, "HTTP ${resp.code} dari OpenAI")
                 }
@@ -441,8 +453,11 @@ class BiolabSyncRepository(
     private fun testLiveClaudeKey(key: String): Triple<Boolean, Boolean, String> {
         return runCatching {
             val payload = buildJsonObject {
-                put("model", JsonPrimitive("claude-3-5-haiku-latest"))
-                put("max_tokens", JsonPrimitive(4))
+                put("model", JsonPrimitive("claude-haiku-5-5"))
+                put("max_tokens", JsonPrimitive(12))
+                put("output_config", buildJsonObject {
+                    put("effort", JsonPrimitive("low"))
+                })
                 put("messages", buildJsonArray {
                     add(buildJsonObject {
                         put("role", JsonPrimitive("user"))
@@ -461,7 +476,7 @@ class BiolabSyncRepository(
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 when {
-                    resp.isSuccessful -> Triple(true, true, "Inference Claude aktif")
+                    resp.isSuccessful -> Triple(true, true, "Inference claude-haiku-5-5 aktif")
                     resp.code == 401 || resp.code == 403 -> Triple(false, false, "API key Anthropic tidak sah (HTTP ${resp.code})")
                     resp.code == 400 && raw.contains("credit balance is too low", true) ->
                         Triple(true, false, "Saldo kredit Billing Anthropic habis")
@@ -473,7 +488,7 @@ class BiolabSyncRepository(
                             .get()
                             .build()
                         httpClient.newCall(mReq).execute().use { mr ->
-                            if (mr.isSuccessful) Triple(true, true, "Katalog model Claude terverifikasi")
+                            if (mr.isSuccessful) Triple(true, true, "Katalog model Claude 5.5 terverifikasi")
                             else Triple(false, false, "HTTP ${mr.code} dari Anthropic")
                         }
                     }
@@ -491,14 +506,23 @@ class BiolabSyncRepository(
         var actionsSent = 0
         val phantomIds = currentModels
             .map { it.modelId }
-            .filter { AiTextCleaner.isPhantomInvalidModel(it) }
-            .ifEmpty { listOf("gemini-3.8-flash", "gemini-3.5-flash-lite") }
+            .filter { AiTextCleaner.isRetiredOrLockedModel(it) }
+            .ifEmpty {
+                listOf(
+                    "gemini-2.5-flash",
+                    "gemini-2.5-pro",
+                    "claude-opus-5-5",
+                    "claude-fable-5-2",
+                    "gpt-6.2-astra"
+                )
+            }
 
         val realPreferredIds = listOf(
-            "gemini-2.5-flash",
-            "claude-sonnet-4-20250514",
-            "gemini-2.5-pro",
-            "gpt-4.1-mini"
+            "claude-haiku-5-5",
+            "gpt-6-luna",
+            "gemini-3.5-flash-lite",
+            "claude-sonnet-5-5",
+            "gpt-6.2-sol"
         )
 
         runCatching {
@@ -1528,7 +1552,7 @@ class BiolabSyncRepository(
                         parsedModels = modArr.map { el ->
                             val o = el.jsonObject
                             FrontierModelTelemetry(
-                                modelId = o["model_id"]?.jsonPrimitive?.content ?: "gemini-2.5-flash",
+                                modelId = o["model_id"]?.jsonPrimitive?.content ?: "claude-haiku-5-5",
                                 provider = o["provider"]?.jsonPrimitive?.content ?: "gemini",
                                 tier = o["min_tier"]?.jsonPrimitive?.content ?: "PRO_SCALE",
                                 personalElo = o["personal_elo"]?.jsonPrimitive?.intOrNull ?: 1500,
@@ -1608,12 +1632,14 @@ class BiolabSyncRepository(
                 isProbing = false,
                 lastProbeWib = checkedWib,
                 total24hPromptTokens = vault.total24hPromptTokens,
+                total24hCachedTokens = vault.total24hCachedTokens,
                 total24hCompletionTokens = vault.total24hCompletionTokens,
                 cumulativeCostUsd = vault.totalCumulativeCostUsdMicros / 1_000_000.0,
                 diagnosticIssues = issues,
                 activeRoster = current.activeRoster.copy(
-                    leadModel = if (AiTextCleaner.isPhantomInvalidModel(current.activeRoster.leadModel)) vault.preferredModelId else current.activeRoster.leadModel,
-                    scoutModel = if (AiTextCleaner.isPhantomInvalidModel(current.activeRoster.scoutModel)) "gemini-2.5-flash" else current.activeRoster.scoutModel
+                    leadModel = if (AiTextCleaner.isRetiredOrLockedModel(current.activeRoster.leadModel)) vault.preferredModelId else current.activeRoster.leadModel,
+                    criticModel = if (AiTextCleaner.isRetiredOrLockedModel(current.activeRoster.criticModel)) "gpt-6-luna" else current.activeRoster.criticModel,
+                    scoutModel = if (AiTextCleaner.isRetiredOrLockedModel(current.activeRoster.scoutModel)) "gemini-3.5-flash-lite" else current.activeRoster.scoutModel
                 ),
                 frontierModels = parsedModels,
                 providerQuotas = parsedProviders,

@@ -13,8 +13,8 @@ android {
         applicationId = "id.gayuh.biolab.sovereign"
         minSdk = 29
         targetSdk = 35
-        versionCode = 150
-        versionName = "1.5.0-natural-fast"
+        versionCode = 151
+        versionName = "1.5.1-v12-sync"
 
         vectorDrawables {
             useSupportLibrary = true

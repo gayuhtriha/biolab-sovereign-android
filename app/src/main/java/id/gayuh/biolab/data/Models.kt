@@ -106,11 +106,6 @@ data class AdvancedPhysiologyMetrics(
     val aerobicEfficiencyFactor: Double = 0.0
 )
 
-/**
- * 1:1 BioLab Web `petaPanasDetakJam` Matrix Schema (`7 Hari Sen..Min × 24 Jam 00..23`):
- * Zero dummy matrix! Null until synced from real `petaPanasDetakJam` (or built from real synced Garmin days/activities),
- * preserving `null` cells for hours when the watch was not worn!
- */
 @Immutable
 data class HeartRateLensData(
     val windowLabel: String,
@@ -129,9 +124,6 @@ data class HeartRateHeatmapMatrix(
     val lensAllHistory: HeartRateLensData? = null
 )
 
-/**
- * Honest N=1 Self-Experiment State synced from `n1StatusUji` (Zero fake "Stop Kopi 14.00 Hari 5/7"!).
- */
 @Immutable
 data class ActiveN1TrialState(
     val isActive: Boolean = false,
@@ -167,9 +159,9 @@ data class PdfDownloadCenterState(
 
 @Immutable
 data class LiveAnsweringLlmState(
-    val modelId: String = "gemini-2.5-flash",
-    val friendlyName: String = "Gemini 2.5 Flash",
-    val providerLabel: String = "GOOGLE GEMINI",
+    val modelId: String = "claude-haiku-5-5",
+    val friendlyName: String = "Claude Haiku 5.5",
+    val providerLabel: String = "ANTHROPIC CLAUDE",
     val routeLabel: String = "Siap",
     val isGenerating: Boolean = false,
     val isFallback: Boolean = false,
@@ -358,12 +350,12 @@ data class WebParityExtraBundle(
 
 @Immutable
 data class ActiveCortexRoster(
-    val leadModel: String = "gemini-2.5-flash",
-    val criticModel: String = "claude-sonnet-4-20250514",
-    val scoutModel: String = "gemini-2.5-flash",
+    val leadModel: String = "claude-haiku-5-5",
+    val criticModel: String = "gpt-6-luna",
+    val scoutModel: String = "gemini-3.5-flash-lite",
     val fallbackEdgeModel: String = "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     val embeddingModel: String = "@cf/baai/bge-m3 (1024-dim)",
-    val protocol: String = "wss-3cortex-direct-v1"
+    val protocol: String = "wss-3cortex-v1.2-cached"
 )
 
 @Immutable
@@ -405,7 +397,8 @@ data class TurnTokenLedgerEntry(
     val status: String,
     val verified: Boolean,
     val summary: String,
-    val costUsd: Double = 0.0
+    val costUsd: Double = 0.0,
+    val cachedTokens: Int = 0
 )
 
 @Immutable
@@ -454,8 +447,10 @@ data class EcosystemMonitoringSnapshot(
     val lastProbeWib: String = "Belum dipindai",
     val activeRoster: ActiveCortexRoster = ActiveCortexRoster(),
     val sessionPromptTokens: Int = 0,
+    val sessionCachedTokens: Int = 0,
     val sessionCompletionTokens: Int = 0,
     val total24hPromptTokens: Int = 0,
+    val total24hCachedTokens: Int = 0,
     val total24hCompletionTokens: Int = 0,
     val sessionCostUsd: Double = 0.0,
     val cumulativeCostUsd: Double = 0.0,
@@ -523,7 +518,7 @@ data class ChatTurnUiModel(
     val isUser: Boolean,
     val text: String,
     val ttsPlain: String = "",
-    val badge: String = "Gemini 2.5 Flash",
+    val badge: String = "Claude Haiku 5.5",
     val routeTag: String = "",
     val tone: SemanticTone = SemanticTone.SPORT,
     val isStreaming: Boolean = false,
@@ -535,6 +530,7 @@ data class ChatTurnUiModel(
     val leadModelUsed: String? = null,
     val criticModelUsed: String? = null,
     val promptTokensEst: Int = 0,
+    val cachedTokensEst: Int = 0,
     val completionTokensEst: Int = 0
 )
 
@@ -567,6 +563,7 @@ data class WsGenericIncoming(
     val server_ts: Long? = null,
     val latency_ms: Long? = null,
     val prompt_tokens: Int? = null,
+    val cached_tokens: Int? = null,
     val completion_tokens: Int? = null,
     val message: String? = null
 )

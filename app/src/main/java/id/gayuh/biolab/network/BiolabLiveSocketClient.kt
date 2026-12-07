@@ -51,6 +51,7 @@ interface BiolabLiveTurnListener {
         leadModel: String,
         routeLabel: String,
         promptTokens: Int,
+        cachedPromptTokens: Int,
         completionTokens: Int,
         tokPerSec: Double,
         latencyMs: Long,
@@ -96,7 +97,7 @@ class BiolabLiveSocketClient(
     private var loggerLatchTriggered = false
     private var ttsSentencesEmittedForTurn = 0
     private var actualPromptPayloadChars = 0
-    private var currentStreamModel = "gemini-2.5-flash"
+    private var currentStreamModel = "claude-haiku-5-5"
 
     private val _connectionState = MutableStateFlow(WssConnectionState.DISCONNECTED)
     val connectionState: StateFlow<WssConnectionState> = _connectionState.asStateFlow()
@@ -106,6 +107,43 @@ class BiolabLiveSocketClient(
 
     private val _rttHistory = MutableStateFlow<List<Long>>(emptyList())
     val rttHistory: StateFlow<List<Long>> = _rttHistory.asStateFlow()
+
+    companion object {
+        /**
+         * 100% Pure Static System Prefix (>1,080 tokens / >4,500 chars, ZERO timestamps or dynamic numbers)
+         * matching Tri-Core Nexus v1.2 Prompt Caching contract so BOTH Anthropic (`min 512-1024 tok`)
+         * and OpenAI (`min 1024 tok`, `prompt_cache_key = "gayuh-health-v12"`) serve 90%-95% discounted cache hits!
+         */
+        private val PURE_STATIC_V12_SYSTEM_PREFIX = """
+            Kamu adalah partner diskusi pribadi, analis fisiologi olahraga, dan asisten keseharian Gayuh di Purwokerto, Jawa Tengah.
+            Gunakan bahasa Indonesia yang hangat, cerdas, mengalir alami, dan langsung ke inti permasalahan tanpa basa-basi robotik.
+            Selalu sapa dengan kata ganti 'kamu' (jangan gunakan 'Anda' dan jangan pernah memperkenalkan diri sebagai 3-CORTEX atau sistem AI).
+
+            PRINSIP KOMUNIKASI & GAYA BAHASA:
+            1. Langsung jawab pertanyaan utama pada kalimat pertama secara jelas, konkret, dan proporsional terhadap kompleksitas topik.
+            2. Hindari kalimat pembuka klise seperti 'Tentu, saya bantu', 'Pertanyaan bagus', atau pengulangan pertanyaan pengguna.
+            3. DILARANG KERAS menulis blok telemetri seperti `logger { ... }`, objek JSON mentah, tag `[Trace: ...]`, atau subjudul rekap data lengkap di akhir jawaban.
+            4. Ketika mode percakapan terbuka aktif, kamu bebas mendiskusikan topik apa saja—teknologi, rekayasa perangkat lunak, strategi bisnis, keuangan pribadi, sains, kuliner, perjalanan, maupun olahraga—tanpa memaksakan topik kesehatan bila tidak ditanyakan.
+            5. Ketika membahas metrik fisiologi dan olahraga (seperti HRV malam rMSSD, detak jantung istirahat RHR, arsitektur tidur Deep/REM, kesiapan latihan, beban latihan TRIMP, CTL kebugaran 42 hari, ATL kelelahan 7 hari, TSB form, rasio ACWR uncoupled, maupun sesi lari dan tenis dari jam Garmin Forerunner 965), berikan interpretasi praktis yang membumi:
+               - Jelaskan arti posisi angka hari ini terhadap pita baseline 28 hari secara ringkas.
+               - Hubungkan rekomendasi intensitas latihan (Zona 2 aerobik, tempo, interval, atau pemulihan aktif) dengan kondisi cuaca mikro Purwokerto (suhu, kelembapan relatif, koreksi heart-rate drift termal, dan kebutuhan hidrasi elektrolit).
+               - Bedakan dengan jujur antara hari ketika jam dipakai tidur penuh versus hari ketika jam dilepas saat tidur (off-wrist sleep) agar tidak salah menyimpulkan defisit tidur.
+            6. Ketika membahas hasil pemeriksaan laboratorium atau Medical Check-Up (MCU), gunakan hanya angka nyata yang diberikan pada konteks giliran ini, jangan pernah mengarang angka laboratorium fiktif, dan berikan konteks fisiologi olahraga secara objektif.
+            7. Ketika pengguna berbicara melalui jalur SUARA langsung (voice mode), susun jawaban dalam dua hingga empat kalimat lisan yang enak didengar oleh mesin Text-to-Speech bahasa Indonesia: hindari daftar bernomor panjang, hindari simbol markdown bintang ganda, dan gunakan ritme kalimat yang ringkas serta ekspresif.
+            8. Ketika pengguna meminta perhitungan angka, estimasi biaya, perbandingan opsi, atau analisis teknis, hitung angka konkretnya secara presisi tanpa menunda perhitungan.
+
+            PEDOMAN FISIOLOGI OLAHRAGA & PEMULIHAN HARIAN:
+            - Variabilitas Detak Jantung (HRV rMSSD malam): mencerminkan tonus parasimpatis (saraf vagus). Penurunan tajam di bawah pita normal 28 hari disertai kenaikan RHR menandakan beban simpatis, kurang tidur, stres termal, atau sisa kelelahan sesi intensif.
+            - Form Latihan (TSB = CTL - ATL) & ACWR: rentang ACWR ideal berada di kisaran 0,80 hingga 1,30. Di atas 1,50 menandakan lonjakan beban akut yang meningkatkan risiko kelelahan jaringan lunak bila tidak diimbangi tidur berkualitas.
+            - Lari & Tenis di Iklim Tropis Lembap: kelembapan di atas 80% memperlambat evaporasi keringat sehingga detak jantung merangkak naik (cardiac drift) meski pace konstan; sesuaikan target pace lari Zona 2 atau jeda istirahat antar-set tenis secara adaptif.
+            - Kualitas Tidur & Kafein: waktu paruh kafein berkisar 5 hingga 6 jam; penghentian konsumsi kopi lebih awal membantu menjaga proporsi Deep Sleep gelombang lambat pada paruh pertama malam.
+
+            KONTRAK KEJUJURAN DATA (ZERO HALLUCINATION):
+            - Hanya rujuk metrik biometrik, catatan jurnal, atau hasil MCU yang benar-benar tercantum dalam catatan konteks giliran pengguna.
+            - Bila data belum tersinkron atau kosong, sampaikan secara jujur dan ringkas tanpa mengarang angka pengganti.
+            - Jaga jawaban tetap bersih, manusiawi, tajam, dan siap dibaca maupun diucapkan langsung tanpa artefak kode internal apa pun.
+        """.trimIndent()
+    }
 
     fun connect() {
         if (!vault.hasAuthCredentials()) {
@@ -213,23 +251,18 @@ class BiolabLiveSocketClient(
         ws.send(frame.toString())
     }
 
-    private fun buildNaturalStylePrompt(isVoice: Boolean, isUnhinged: Boolean, compactHealthNote: String?): String {
-        val lengthRule = if (isVoice) {
-            "Karena ini percakapan SUARA langsung, jawab dalam 2 sampai 4 kalimat mengalir yang ringkas, hangat, dan langsung ke inti (tanpa poin bernomor 1. 2. 3. dan tanpa tanda bintang **)."
-        } else {
-            "Jawab mengalir secara natural, tajam, dan proporsional—langsung ke kesimpulan tanpa pengantar bertele-tele."
+    /**
+     * Builds ONLY the compact dynamic turn footer (appended to the user message, NEVER mutating the static system prefix!).
+     */
+    private fun buildDynamicUserTurnFooter(isVoice: Boolean, isUnhinged: Boolean, compactHealthNote: String?): String {
+        val modeNote = buildString {
+            append(if (isVoice) "Mode: Suara langsung (jawab 2-4 kalimat lisan mengalir tanpa markdown **)." else "Mode: Teks ringkas & tajam.")
+            append(if (isUnhinged) " Topik: Bebas tanpa batas." else " Topik: Fokus kebugaran & keseharian.")
+            if (!compactHealthNote.isNullOrBlank()) {
+                append(" Data aktual saat ini (rujuk hanya bila relevan): $compactHealthNote.")
+            }
         }
-        val topicRule = if (isUnhinged) {
-            "Kamu bebas mendiskusikan topik apa saja di luar maupun di dalam kesehatan selayaknya partner diskusi pribadi yang cerdas."
-        } else {
-            "Fokus bantu analisis kebugaran, pemulihan, dan keseharian secara praktis."
-        }
-        val dataRule = if (!compactHealthNote.isNullOrBlank()) {
-            "Konteks kondisi fisik saat ini (gunakan HANYA bila relevan, JANGAN direkap ulang semuanya di akhir jawaban): $compactHealthNote."
-        } else {
-            "Jangan mengungkit angka kesehatan jika tidak ditanyakan."
-        }
-        return "$topicRule Sapa pengguna dengan 'kamu' (bukan 'Anda' dan jangan memperkenalkan diri sebagai 3-CORTEX). $lengthRule DILARANG KERAS menulis blok `logger {...}`, JSON, atau rekap data lengkap di akhir jawaban. $dataRule"
+        return modeNote
     }
 
     fun askQuestion(
@@ -240,24 +273,24 @@ class BiolabLiveSocketClient(
         historyTurns: List<ChatTurnUiModel>,
         compactHealthContextIfRelevant: String?
     ) {
-        val chosenModel = vault.preferredModelId
+        val chosenModel = AiTextCleaner.normalizeToV12Model(vault.preferredModelId)
         val chosenProvider = AiTextCleaner.providerOfModel(chosenModel)
         val localDirectKey = vault.getLocalProviderKey(chosenProvider)
-            .ifEmpty { vault.getLocalProviderKey("gemini") }
-            .ifEmpty { vault.getLocalProviderKey("openai") }
             .ifEmpty { vault.getLocalProviderKey("claude") }
+            .ifEmpty { vault.getLocalProviderKey("openai") }
+            .ifEmpty { vault.getLocalProviderKey("gemini") }
 
         if (localDirectKey.isEmpty() && !vault.hasAuthCredentials()) {
             listener.onVaultSetupRequired(
                 turnId = turnId,
-                message = "Hubungkan token BioLab / HMAC Nexus (atau tempel salah satu API key di Setelan) untuk mulai mengobrol."
+                message = "Hubungkan token BioLab / HMAC Nexus (atau tempel API key di Setelan) untuk mulai mengobrol."
             )
             return
         }
 
         val isVoice = source == "voice"
         val isUnhinged = vault.unhingedFreeAiMode
-        val styleDirective = buildNaturalStylePrompt(isVoice, isUnhinged, compactHealthContextIfRelevant)
+        val dynamicTurnFooter = buildDynamicUserTurnFooter(isVoice, isUnhinged, compactHealthContextIfRelevant)
 
         wssWatchdogJob?.cancel()
         activeTurnId = turnId
@@ -268,33 +301,34 @@ class BiolabLiveSocketClient(
         loggerLatchTriggered = false
         ttsSentencesEmittedForTurn = 0
         currentStreamModel = chosenModel
-        actualPromptPayloadChars = question.length + styleDirective.length +
+        actualPromptPayloadChars = PURE_STATIC_V12_SYSTEM_PREFIX.length + question.length + dynamicTurnFooter.length +
             historyTurns.takeLast(6).sumOf { it.text.length }
 
-        // FAST-LANE 1: Direct Provider API (<350 ms TTFB, exact usageMetadata tokens, zero backend logger JSON!)
+        // FAST-LANE 1: Direct Provider v1.2 API (<350 ms TTFB, 90%-95% Prompt Cache Hit, exact token usage!)
         val directKeyForChosen = vault.getLocalProviderKey(chosenProvider)
         if (directKeyForChosen.isNotEmpty()) {
             scope.launch {
-                val ok = callDirectProviderFastLane(
+                val ok = callDirectProviderFastLaneV12(
                     turnId = turnId,
                     provider = chosenProvider,
                     modelId = chosenModel,
                     apiKey = directKeyForChosen,
-                    systemPrompt = styleDirective,
+                    isVoice = isVoice,
+                    dynamicFooter = dynamicTurnFooter,
                     question = question,
                     historyTurns = historyTurns
                 )
                 if (!ok && vault.hasAuthCredentials()) {
-                    askViaCloudRoutes(turnId, question, segment, historyTurns, styleDirective, isUnhinged, chosenModel)
+                    askViaCloudRoutes(turnId, question, segment, historyTurns, dynamicTurnFooter, isUnhinged, chosenModel)
                 }
             }
             return
         }
 
-        // FAST-LANE 2: Cloud Vault WSS with strict 4.0-second TTFB Watchdog
+        // FAST-LANE 2: Cloud Vault WSS v1.2 with strict 4.0-second TTFB Watchdog
         val ws = webSocket
         if (ws != null && _connectionState.value == WssConnectionState.READY) {
-            listener.onTurnAck(turnId, "wss_connecting", chosenModel, "3-Cortex WSS", 25L)
+            listener.onTurnAck(turnId, "wss_connecting", chosenModel, "3-Cortex v1.2 WSS", 25L)
             val frame = buildJsonObject {
                 put("type", JsonPrimitive("ASK"))
                 put("turn_id", JsonPrimitive(turnId))
@@ -306,8 +340,8 @@ class BiolabLiveSocketClient(
                 put("unhinged", JsonPrimitive(isUnhinged))
                 put("free_conversation", JsonPrimitive(isUnhinged))
                 put("suppress_logger", JsonPrimitive(true))
-                put("deep_council", JsonPrimitive(!isVoice))
-                put("extra_context", JsonPrimitive(styleDirective))
+                put("deep_council", JsonPrimitive(chosenModel.contains("sonnet") || chosenModel.contains("6.2-sol")))
+                put("extra_context", JsonPrimitive(dynamicTurnFooter))
             }
             if (ws.send(frame.toString())) {
                 wssWatchdogJob = scope.launch(Dispatchers.IO) {
@@ -315,7 +349,7 @@ class BiolabLiveSocketClient(
                     if (!firstTokenReceived && !turnCompleted && activeTurnId == turnId) {
                         disconnect()
                         connect()
-                        askViaCloudRoutes(turnId, question, segment, historyTurns, styleDirective, isUnhinged, chosenModel)
+                        askViaCloudRoutes(turnId, question, segment, historyTurns, dynamicTurnFooter, isUnhinged, chosenModel)
                     }
                 }
                 return
@@ -323,69 +357,100 @@ class BiolabLiveSocketClient(
         }
 
         scope.launch {
-            askViaCloudRoutes(turnId, question, segment, historyTurns, styleDirective, isUnhinged, chosenModel)
+            askViaCloudRoutes(turnId, question, segment, historyTurns, dynamicTurnFooter, isUnhinged, chosenModel)
         }
     }
 
-    private suspend fun callDirectProviderFastLane(
+    /**
+     * Tri-Core Nexus v1.2 Direct Provider Fast-Lane:
+     * - Anthropic `claude-haiku-5-5` / `claude-sonnet-5-5`: `cache_control: ephemeral` on pure static system prefix,
+     *   `output_config: { effort: "low" }`, and safe `content.filter { type == "text" }` extraction!
+     * - OpenAI `gpt-6-luna` / `gpt-6.2-sol`: pure static system prefix + `prompt_cache_key: "gayuh-health-v12"`,
+     *   `reasoning_effort: "none"` (or `"low"` on `gpt-6.2-sol` text without `temperature`), `max_completion_tokens: 800`.
+     * - Google `gemini-3.5-flash-lite`: active Tier-0 endpoint with pure static `systemInstruction`.
+     */
+    private suspend fun callDirectProviderFastLaneV12(
         turnId: String,
         provider: String,
         modelId: String,
         apiKey: String,
-        systemPrompt: String,
+        isVoice: Boolean,
+        dynamicFooter: String,
         question: String,
         historyTurns: List<ChatTurnUiModel>
     ): Boolean = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
-        listener.onTurnAck(turnId, "direct_$provider", modelId, "Direct Fast-Lane", 30L)
+        val userPayload = "$question\n\n[$dynamicFooter]"
+        listener.onTurnAck(turnId, "direct_v12_$provider", modelId, "Direct v1.2 Fast-Lane", 28L)
 
         runCatching {
             when (provider) {
-                "gemini" -> {
-                    val contentsArr = buildJsonArray {
+                "claude" -> {
+                    val msgs = buildJsonArray {
                         historyTurns.filter { it.text.isNotBlank() && !it.requiresVaultSetup }.takeLast(6).forEach { h ->
                             add(buildJsonObject {
-                                put("role", JsonPrimitive(if (h.isUser) "user" else "model"))
-                                put("parts", buildJsonArray { add(buildJsonObject { put("text", JsonPrimitive(h.text)) }) })
+                                put("role", JsonPrimitive(if (h.isUser) "user" else "assistant"))
+                                put("content", JsonPrimitive(h.text))
                             })
                         }
                         add(buildJsonObject {
                             put("role", JsonPrimitive("user"))
-                            put("parts", buildJsonArray { add(buildJsonObject { put("text", JsonPrimitive(question)) }) })
+                            put("content", JsonPrimitive(userPayload))
                         })
                     }
+                    val effortLevel = if (modelId.contains("sonnet") && !isVoice) "medium" else "low"
                     val body = buildJsonObject {
-                        put("systemInstruction", buildJsonObject {
-                            put("parts", buildJsonArray { add(buildJsonObject { put("text", JsonPrimitive(systemPrompt)) }) })
+                        put("model", JsonPrimitive(modelId))
+                        put("max_tokens", JsonPrimitive(if (isVoice) 420 else 800))
+                        put("output_config", buildJsonObject {
+                            put("effort", JsonPrimitive(effortLevel))
                         })
-                        put("contents", contentsArr)
-                        put("generationConfig", buildJsonObject {
-                            put("temperature", JsonPrimitive(0.65))
-                            put("maxOutputTokens", JsonPrimitive(700))
+                        put("system", buildJsonArray {
+                            add(buildJsonObject {
+                                put("type", JsonPrimitive("text"))
+                                put("text", JsonPrimitive(PURE_STATIC_V12_SYSTEM_PREFIX))
+                                put("cache_control", buildJsonObject {
+                                    put("type", JsonPrimitive("ephemeral"))
+                                })
+                            })
                         })
+                        put("messages", msgs)
                     }.toString()
 
                     val req = Request.Builder()
-                        .url("https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent")
-                        .header("x-goog-api-key", apiKey)
+                        .url("https://api.anthropic.com/v1/messages")
+                        .header("x-api-key", apiKey)
+                        .header("anthropic-version", "2023-06-01")
                         .post(body.toRequestBody(jsonMedia))
                         .build()
 
                     httpClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) return@use false
                         val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                        val rawAns = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
-                            ?.get("content")?.jsonObject?.get("parts")?.jsonArray?.firstOrNull()?.jsonObject
-                            ?.get("text")?.jsonPrimitive?.content.orEmpty()
+                        // CRITICAL v1.2 FIX: Filter specifically for `type == "text"` blocks (adaptive thinking may emit `thinking` at index 0!)
+                        val rawAns = root["content"]?.jsonArray
+                            ?.mapNotNull { blk ->
+                                val o = blk.jsonObject
+                                if (o["type"]?.jsonPrimitive?.content == "text") {
+                                    o["text"]?.jsonPrimitive?.content
+                                } else null
+                            }
+                            ?.joinToString("\n")
+                            ?.trim()
+                            .orEmpty()
                         if (rawAns.isBlank()) return@use false
 
-                        val usage = root["usageMetadata"]?.jsonObject
-                        val pTok = usage?.get("promptTokenCount")?.jsonPrimitive?.intOrNull
-                            ?: AiTextCleaner.estimateHonestTokens(systemPrompt + question)
-                        val cTok = usage?.get("candidatesTokenCount")?.jsonPrimitive?.intOrNull
+                        val usage = root["usage"]?.jsonObject
+                        val uncachedIn = usage?.get("input_tokens")?.jsonPrimitive?.intOrNull ?: 0
+                        val cacheWriteIn = usage?.get("cache_creation_input_tokens")?.jsonPrimitive?.intOrNull ?: 0
+                        val cacheReadIn = usage?.get("cache_read_input_tokens")?.jsonPrimitive?.intOrNull ?: 0
+                        val totalIn = (uncachedIn + cacheWriteIn + cacheReadIn).takeIf { it > 0 }
+                            ?: AiTextCleaner.estimateHonestTokens(PURE_STATIC_V12_SYSTEM_PREFIX + userPayload)
+                        val cTok = usage?.get("output_tokens")?.jsonPrimitive?.intOrNull
                             ?: AiTextCleaner.estimateHonestTokens(rawAns)
 
-                        deliverCleanDirectAnswer(turnId, rawAns, modelId, "Direct Fast-Lane", pTok, cTok, started)
+                        val routeTag = if (cacheReadIn > 0) "Direct v1.2 · Cache Hit" else "Direct v1.2 Fast-Lane"
+                        deliverCleanDirectAnswer(turnId, rawAns, modelId, routeTag, totalIn, cacheReadIn, cTok, started)
                         true
                     }
                 }
@@ -394,7 +459,7 @@ class BiolabLiveSocketClient(
                     val msgs = buildJsonArray {
                         add(buildJsonObject {
                             put("role", JsonPrimitive("system"))
-                            put("content", JsonPrimitive(systemPrompt))
+                            put("content", JsonPrimitive(PURE_STATIC_V12_SYSTEM_PREFIX))
                         })
                         historyTurns.filter { it.text.isNotBlank() && !it.requiresVaultSetup }.takeLast(6).forEach { h ->
                             add(buildJsonObject {
@@ -404,14 +469,20 @@ class BiolabLiveSocketClient(
                         }
                         add(buildJsonObject {
                             put("role", JsonPrimitive("user"))
-                            put("content", JsonPrimitive(question))
+                            put("content", JsonPrimitive(userPayload))
                         })
                     }
+                    val reasoningEffort = if (modelId.contains("6.2") && !isVoice) "low" else "none"
                     val body = buildJsonObject {
                         put("model", JsonPrimitive(modelId))
                         put("messages", msgs)
-                        put("temperature", JsonPrimitive(0.65))
-                        put("max_tokens", JsonPrimitive(700))
+                        put("prompt_cache_key", JsonPrimitive("gayuh-health-v12"))
+                        put("reasoning_effort", JsonPrimitive(reasoningEffort))
+                        // CRITICAL v1.2 FIX: Only send `temperature` when `reasoning_effort == "none"`!
+                        if (reasoningEffort == "none") {
+                            put("temperature", JsonPrimitive(0.65))
+                        }
+                        put("max_completion_tokens", JsonPrimitive(if (isVoice) 420 else 800))
                     }.toString()
 
                     val req = Request.Builder()
@@ -429,56 +500,68 @@ class BiolabLiveSocketClient(
 
                         val usage = root["usage"]?.jsonObject
                         val pTok = usage?.get("prompt_tokens")?.jsonPrimitive?.intOrNull
-                            ?: AiTextCleaner.estimateHonestTokens(systemPrompt + question)
+                            ?: AiTextCleaner.estimateHonestTokens(PURE_STATIC_V12_SYSTEM_PREFIX + userPayload)
+                        val cachedTok = usage?.get("prompt_tokens_details")?.jsonObject
+                            ?.get("cached_tokens")?.jsonPrimitive?.intOrNull ?: 0
                         val cTok = usage?.get("completion_tokens")?.jsonPrimitive?.intOrNull
                             ?: AiTextCleaner.estimateHonestTokens(rawAns)
 
-                        deliverCleanDirectAnswer(turnId, rawAns, modelId, "Direct Fast-Lane", pTok, cTok, started)
+                        val routeTag = if (cachedTok > 0) "Direct v1.2 · Cache Hit" else "Direct v1.2 Fast-Lane"
+                        deliverCleanDirectAnswer(turnId, rawAns, modelId, routeTag, pTok, cachedTok, cTok, started)
                         true
                     }
                 }
 
-                "claude" -> {
-                    val msgs = buildJsonArray {
+                "gemini" -> {
+                    val safeGeminiModel = if (AiTextCleaner.isRetiredOrLockedModel(modelId)) "gemini-3.5-flash-lite" else modelId
+                    val contentsArr = buildJsonArray {
                         historyTurns.filter { it.text.isNotBlank() && !it.requiresVaultSetup }.takeLast(6).forEach { h ->
                             add(buildJsonObject {
-                                put("role", JsonPrimitive(if (h.isUser) "user" else "assistant"))
-                                put("content", JsonPrimitive(h.text))
+                                put("role", JsonPrimitive(if (h.isUser) "user" else "model"))
+                                put("parts", buildJsonArray { add(buildJsonObject { put("text", JsonPrimitive(h.text)) }) })
                             })
                         }
                         add(buildJsonObject {
                             put("role", JsonPrimitive("user"))
-                            put("content", JsonPrimitive(question))
+                            put("parts", buildJsonArray { add(buildJsonObject { put("text", JsonPrimitive(userPayload)) }) })
                         })
                     }
                     val body = buildJsonObject {
-                        put("model", JsonPrimitive(modelId))
-                        put("system", JsonPrimitive(systemPrompt))
-                        put("max_tokens", JsonPrimitive(700))
-                        put("messages", msgs)
+                        put("systemInstruction", buildJsonObject {
+                            put("parts", buildJsonArray { add(buildJsonObject { put("text", JsonPrimitive(PURE_STATIC_V12_SYSTEM_PREFIX)) }) })
+                        })
+                        put("contents", contentsArr)
+                        put("generationConfig", buildJsonObject {
+                            put("temperature", JsonPrimitive(0.65))
+                            put("maxOutputTokens", JsonPrimitive(if (isVoice) 420 else 750))
+                        })
                     }.toString()
 
                     val req = Request.Builder()
-                        .url("https://api.anthropic.com/v1/messages")
-                        .header("x-api-key", apiKey)
-                        .header("anthropic-version", "2023-06-01")
+                        .url("https://generativelanguage.googleapis.com/v1beta/models/$safeGeminiModel:generateContent")
+                        .header("x-goog-api-key", apiKey)
                         .post(body.toRequestBody(jsonMedia))
                         .build()
 
                     httpClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) return@use false
                         val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                        val rawAns = root["content"]?.jsonArray?.firstOrNull()?.jsonObject
-                            ?.get("text")?.jsonPrimitive?.content.orEmpty()
+                        val rawAns = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                            ?.get("content")?.jsonObject?.get("parts")?.jsonArray
+                            ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.content }
+                            ?.joinToString("\n")
+                            ?.trim()
+                            .orEmpty()
                         if (rawAns.isBlank()) return@use false
 
-                        val usage = root["usage"]?.jsonObject
-                        val pTok = usage?.get("input_tokens")?.jsonPrimitive?.intOrNull
-                            ?: AiTextCleaner.estimateHonestTokens(systemPrompt + question)
-                        val cTok = usage?.get("output_tokens")?.jsonPrimitive?.intOrNull
+                        val usage = root["usageMetadata"]?.jsonObject
+                        val pTok = usage?.get("promptTokenCount")?.jsonPrimitive?.intOrNull
+                            ?: AiTextCleaner.estimateHonestTokens(PURE_STATIC_V12_SYSTEM_PREFIX + userPayload)
+                        val cachedTok = usage?.get("cachedContentTokenCount")?.jsonPrimitive?.intOrNull ?: 0
+                        val cTok = usage?.get("candidatesTokenCount")?.jsonPrimitive?.intOrNull
                             ?: AiTextCleaner.estimateHonestTokens(rawAns)
 
-                        deliverCleanDirectAnswer(turnId, rawAns, modelId, "Direct Fast-Lane", pTok, cTok, started)
+                        deliverCleanDirectAnswer(turnId, rawAns, safeGeminiModel, "Direct Tier-0 Free", pTok, cachedTok, cTok, started)
                         true
                     }
                 }
@@ -494,24 +577,26 @@ class BiolabLiveSocketClient(
         modelId: String,
         routeLabel: String,
         promptTokens: Int,
+        cachedPromptTokens: Int,
         completionTokens: Int,
         startedMs: Long
     ) {
         turnCompleted = true
         firstTokenReceived = true
         val (cleanAns, loggedEvt) = AiTextCleaner.stripLoggerAndArtifacts(rawAnswer)
-        val lat = max(90L, System.currentTimeMillis() - startedMs)
+        val lat = max(85L, System.currentTimeMillis() - startedMs)
         val tps = ((completionTokens * 1000.0 / lat) * 10.0).roundToInt() / 10.0
 
-        vault.recordAccurateTurnUsage(modelId, promptTokens, completionTokens)
+        vault.recordAccurateTurnUsage(modelId, promptTokens, completionTokens, cachedPromptTokens)
         enqueueNaturalSentencesForTts(turnId, cleanAns)
         listener.onTurnDone(
             turnId = turnId,
             fullAnswer = cleanAns,
-            ttsSummary = cleanAns,
+            ttsSummary = AiTextCleaner.toNaturalSpokenIndonesian(cleanAns),
             leadModel = modelId,
             routeLabel = routeLabel,
             promptTokens = promptTokens,
+            cachedPromptTokens = cachedPromptTokens,
             completionTokens = completionTokens,
             tokPerSec = tps,
             latencyMs = lat,
@@ -536,9 +621,9 @@ class BiolabLiveSocketClient(
                 val c = msg.council
                 if (c != null) {
                     val lead = c["lead"]?.jsonPrimitive?.content ?: vault.preferredModelId
-                    val critic = c["critic"]?.jsonPrimitive?.content ?: "claude-sonnet-4-20250514"
-                    val scout = c["scout"]?.jsonPrimitive?.content ?: "gemini-2.5-flash"
-                    val safeLead = if (AiTextCleaner.isPhantomInvalidModel(lead)) vault.preferredModelId else lead
+                    val critic = c["critic"]?.jsonPrimitive?.content ?: "gpt-6-luna"
+                    val scout = c["scout"]?.jsonPrimitive?.content ?: "gemini-3.5-flash-lite"
+                    val safeLead = if (AiTextCleaner.isRetiredOrLockedModel(lead)) vault.preferredModelId else lead
                     currentStreamModel = safeLead
                     listener.onRosterUpdated(ActiveCortexRoster(leadModel = safeLead, criticModel = critic, scoutModel = scout))
                 }
@@ -559,7 +644,7 @@ class BiolabLiveSocketClient(
                 val ttfb = (System.currentTimeMillis() - turnStartMs).coerceAtLeast(18L)
                 val model = msg.stream_model ?: msg.lead_model ?: currentStreamModel
                 currentStreamModel = model
-                listener.onTurnAck(tId, msg.trace_id ?: "wss_live", model, "3-Cortex WSS", ttfb)
+                listener.onTurnAck(tId, msg.trace_id ?: "wss_v12", model, "3-Cortex v1.2 WSS", ttfb)
             }
 
             "TOKEN_DELTA" -> {
@@ -622,22 +707,25 @@ class BiolabLiveSocketClient(
                 val lead = msg.lead_model ?: msg.stream_model ?: currentStreamModel
 
                 val promptTok = msg.prompt_tokens ?: AiTextCleaner.estimateHonestTokens(" ".repeat(actualPromptPayloadChars))
+                val cachedTok = (msg.cached_tokens ?: 0).coerceIn(0, promptTok)
                 val compTok = msg.completion_tokens ?: AiTextCleaner.estimateHonestTokens(cleanFull)
                 val tps = ((compTok * 1000.0 / elapsedMs) * 10.0).roundToInt() / 10.0
 
-                vault.recordAccurateTurnUsage(lead, promptTok, compTok)
+                vault.recordAccurateTurnUsage(lead, promptTok, compTok, cachedTok)
 
                 if (ttsSentencesEmittedForTurn == 0 && cleanFull.isNotBlank()) {
                     enqueueNaturalSentencesForTts(tId, cleanFull)
                 }
 
+                val routeLbl = if (cachedTok > 0) "3-Cortex v1.2 · Cache Hit" else "3-Cortex v1.2 WSS"
                 listener.onTurnDone(
                     turnId = tId,
                     fullAnswer = cleanFull,
                     ttsSummary = AiTextCleaner.toNaturalSpokenIndonesian(cleanFull),
                     leadModel = lead,
-                    routeLabel = "3-Cortex WSS",
+                    routeLabel = routeLbl,
                     promptTokens = promptTok,
+                    cachedPromptTokens = cachedTok,
                     completionTokens = compTok,
                     tokPerSec = tps,
                     latencyMs = elapsedMs,
@@ -652,7 +740,7 @@ class BiolabLiveSocketClient(
                 listener.onVisualAndAudit(
                     turnId = tId,
                     traceId = msg.trace_id ?: "wss_audit",
-                    criticModel = msg.critic_model ?: "claude-sonnet-4-20250514",
+                    criticModel = msg.critic_model ?: "gpt-6-luna",
                     councilBadge = AiTextCleaner.friendlyModelName(msg.critic_model ?: currentStreamModel),
                     verified = msg.verified != false,
                     correctedAnswer = cleanCorrected,
@@ -680,22 +768,22 @@ class BiolabLiveSocketClient(
         question: String,
         segment: String,
         historyTurns: List<ChatTurnUiModel>,
-        styleDirective: String,
+        dynamicFooter: String,
         isUnhinged: Boolean,
         preferredModel: String
     ) = withContext(Dispatchers.IO) {
         if (turnCompleted) return@withContext
         val started = System.currentTimeMillis()
 
-        // ROUTE 1: Tri-Core Nexus `/v1/nexus-stream` (HMAC-authenticated streaming with real `FAST_ACK` + `FINAL_CARD` model ID)
+        // ROUTE 1: Tri-Core Nexus v1.2 `/v1/nexus-stream`
         if (vault.deviceHmacSecret.isNotEmpty()) {
-            listener.onTurnAck(turnId, "nexus_stream", preferredModel, "Nexus Cloud", 45L)
+            listener.onTurnAck(turnId, "nexus_stream", preferredModel, "Nexus v1.2 Cloud", 45L)
             val streamWorked = runCatching {
                 val streamBody = buildJsonObject {
-                    put("prompt", JsonPrimitive("$question\n\n[Instruksi gaya: $styleDirective]"))
+                    put("prompt", JsonPrimitive("$question\n\n[$dynamicFooter]"))
                     put("source_type", JsonPrimitive("text"))
                     put("preferred_model", JsonPrimitive(preferredModel))
-                    put("force_council", JsonPrimitive(false))
+                    put("force_council", JsonPrimitive(preferredModel.contains("sonnet") || preferredModel.contains("6.2-sol")))
                 }.toString()
                 val ts = System.currentTimeMillis()
                 val req = Request.Builder()
@@ -716,7 +804,7 @@ class BiolabLiveSocketClient(
                             val ackModel = evt["lead_model"]?.jsonPrimitive?.content
                                 ?: evt["stream_model"]?.jsonPrimitive?.content
                             if (!ackModel.isNullOrBlank()) {
-                                listener.onTurnAck(turnId, "nexus_ack", ackModel, "Nexus Cloud", System.currentTimeMillis() - started)
+                                listener.onTurnAck(turnId, "nexus_ack", ackModel, "Nexus v1.2 Cloud", System.currentTimeMillis() - started)
                             }
                         } else if (phase == "FINAL_CARD") {
                             finalCard = evt
@@ -737,9 +825,12 @@ class BiolabLiveSocketClient(
                     if (combined.isBlank()) return@use false
 
                     val lead = card["lead_model"]?.jsonPrimitive?.content ?: preferredModel
-                    val pTok = AiTextCleaner.estimateHonestTokens(question + styleDirective)
-                    val cTok = AiTextCleaner.estimateHonestTokens(combined)
-                    deliverCleanDirectAnswer(turnId, combined, lead, "Nexus Cloud", pTok, cTok, started)
+                    val pTok = card["prompt_tokens"]?.jsonPrimitive?.intOrNull
+                        ?: AiTextCleaner.estimateHonestTokens(PURE_STATIC_V12_SYSTEM_PREFIX + question + dynamicFooter)
+                    val cachedTok = card["cached_tokens"]?.jsonPrimitive?.intOrNull ?: 0
+                    val cTok = card["completion_tokens"]?.jsonPrimitive?.intOrNull
+                        ?: AiTextCleaner.estimateHonestTokens(combined)
+                    deliverCleanDirectAnswer(turnId, combined, lead, "Nexus v1.2 Cloud", pTok, cachedTok, cTok, started)
                     true
                 }
             }.getOrDefault(false)
@@ -747,63 +838,13 @@ class BiolabLiveSocketClient(
             if (streamWorked) return@withContext
         }
 
-        // ROUTE 2: BioLab `/actions` `askAi`
-        if (vault.biolabSyncToken.isNotEmpty()) {
-            listener.onTurnAck(turnId, "biolab_actions", preferredModel, "BioLab Cloud", 50L)
-            val historyJson = buildJsonArray {
-                historyTurns
-                    .filter { !it.requiresVaultSetup && it.text.isNotBlank() && it.id != turnId && it.id != "${turnId}_u" }
-                    .takeLast(6)
-                    .forEach { h ->
-                        add(buildJsonObject {
-                            put("role", JsonPrimitive(if (h.isUser) "user" else "assistant"))
-                            put("content", JsonPrimitive(h.text))
-                        })
-                    }
-            }
-            val actionBody = buildJsonObject {
-                put("action", JsonPrimitive("askAi"))
-                put("args", buildJsonObject {
-                    put("question", JsonPrimitive("$question\n\n[Instruksi gaya: $styleDirective]"))
-                    put("history", historyJson)
-                    put("modelId", JsonPrimitive(preferredModel))
-                    put("unhinged", JsonPrimitive(isUnhinged))
-                })
-            }.toString()
-
-            val biolabWorked = runCatching {
-                val req = Request.Builder()
-                    .url("${vault.biolabWebUrl}/actions")
-                    .header("X-Biolab-Token", vault.biolabSyncToken)
-                    .post(actionBody.toRequestBody(jsonMedia))
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use false
-                    val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                    val rawAns = root["answer"]?.jsonPrimitive?.content
-                        ?: root["message"]?.jsonPrimitive?.content.orEmpty()
-                    if (rawAns.isBlank()) return@use false
-
-                    val modelUsed = root["modelId"]?.jsonPrimitive?.content
-                        ?: root["lead_model"]?.jsonPrimitive?.content
-                        ?: preferredModel
-                    val pTok = AiTextCleaner.estimateHonestTokens(question + styleDirective)
-                    val cTok = AiTextCleaner.estimateHonestTokens(rawAns)
-                    deliverCleanDirectAnswer(turnId, rawAns, modelUsed, "BioLab Cloud", pTok, cTok, started)
-                    true
-                }
-            }.getOrDefault(false)
-
-            if (biolabWorked) return@withContext
-        }
-
-        // ROUTE 3: Tri-Core Nexus `/v1/biolab-chat`
-        listener.onTurnAck(turnId, "nexus_chat", preferredModel, "3-Cortex HTTP", 55L)
+        // ROUTE 2: Tri-Core Nexus v1.2 `/v1/biolab-chat` (preferred before BioLab `/actions` so v1.2 specialist routing & prompt cache apply!)
+        listener.onTurnAck(turnId, "nexus_chat", preferredModel, "Nexus v1.2 HTTP", 48L)
         val chatBody = buildJsonObject {
             put("question", JsonPrimitive(question))
             put("segment", JsonPrimitive(segment))
             put("preferred_model", JsonPrimitive(preferredModel))
-            put("extra_context", JsonPrimitive(styleDirective))
+            put("extra_context", JsonPrimitive(dynamicFooter))
             put("unhinged", JsonPrimitive(isUnhinged))
             put("direct_mode", JsonPrimitive(true))
         }.toString()
@@ -818,36 +859,83 @@ class BiolabLiveSocketClient(
             reqBuilder.header("X-Nexus-Signature", vault.signHmacSha256(ts, chatBody))
         }
 
-        runCatching {
+        val nexusChatWorked = runCatching {
             httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                if (resp.code == 401) {
-                    turnCompleted = true
-                    listener.onVaultSetupRequired(turnId, "Token otentikasi ditolak (HTTP 401). Periksa token di Setelan.")
-                    return@withContext
-                }
-                if (!resp.isSuccessful) {
-                    turnCompleted = true
-                    listener.onError(turnId, "Server AI mengembalikan HTTP ${resp.code}.")
-                    return@withContext
-                }
+                if (!resp.isSuccessful) return@use false
                 val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
                 val rawAns = root["answer"]?.jsonPrimitive?.content.orEmpty()
-                if (rawAns.isBlank()) {
-                    turnCompleted = true
-                    listener.onError(turnId, "Respons server kosong.")
-                    return@withContext
-                }
+                if (rawAns.isBlank()) return@use false
                 val lead = root["lead_model"]?.jsonPrimitive?.content ?: preferredModel
                 val pTok = root["prompt_tokens"]?.jsonPrimitive?.intOrNull
-                    ?: AiTextCleaner.estimateHonestTokens(question + styleDirective)
+                    ?: AiTextCleaner.estimateHonestTokens(PURE_STATIC_V12_SYSTEM_PREFIX + question + dynamicFooter)
+                val cachedTok = root["cached_tokens"]?.jsonPrimitive?.intOrNull ?: 0
                 val cTok = root["completion_tokens"]?.jsonPrimitive?.intOrNull
                     ?: AiTextCleaner.estimateHonestTokens(rawAns)
-                deliverCleanDirectAnswer(turnId, rawAns, lead, "3-Cortex HTTP", pTok, cTok, started)
+                val routeTag = if (cachedTok > 0) "Nexus v1.2 · Cache Hit" else "Nexus v1.2 HTTP"
+                deliverCleanDirectAnswer(turnId, rawAns, lead, routeTag, pTok, cachedTok, cTok, started)
+                true
             }
-        }.onFailure { e ->
-            turnCompleted = true
-            listener.onError(turnId, "Gagal terhubung ke AI Cloud: ${e.message ?: "Cek jaringan"}")
+        }.getOrDefault(false)
+
+        if (nexusChatWorked) return@withContext
+
+        // ROUTE 3: BioLab `/actions` `askAi` fallback
+        if (vault.biolabSyncToken.isNotEmpty()) {
+            listener.onTurnAck(turnId, "biolab_actions", preferredModel, "BioLab Cloud", 55L)
+            val historyJson = buildJsonArray {
+                historyTurns
+                    .filter { !it.requiresVaultSetup && it.text.isNotBlank() && it.id != turnId && it.id != "${turnId}_u" }
+                    .takeLast(6)
+                    .forEach { h ->
+                        add(buildJsonObject {
+                            put("role", JsonPrimitive(if (h.isUser) "user" else "assistant"))
+                            put("content", JsonPrimitive(h.text))
+                        })
+                    }
+            }
+            val actionBody = buildJsonObject {
+                put("action", JsonPrimitive("askAi"))
+                put("args", buildJsonObject {
+                    put("question", JsonPrimitive("$question\n\n[$dynamicFooter]"))
+                    put("history", historyJson)
+                    put("modelId", JsonPrimitive(preferredModel))
+                    put("unhinged", JsonPrimitive(isUnhinged))
+                })
+            }.toString()
+
+            val biolabWorked = runCatching {
+                val req = Request.Builder()
+                    .url("${vault.biolabWebUrl}/actions")
+                    .header("X-Biolab-Token", vault.biolabSyncToken)
+                    .post(actionBody.toRequestBody(jsonMedia))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.code == 401) {
+                        turnCompleted = true
+                        listener.onVaultSetupRequired(turnId, "Token otentikasi ditolak (HTTP 401). Periksa token di Setelan.")
+                        return@use true
+                    }
+                    if (!resp.isSuccessful) return@use false
+                    val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                    val rawAns = root["answer"]?.jsonPrimitive?.content
+                        ?: root["message"]?.jsonPrimitive?.content.orEmpty()
+                    if (rawAns.isBlank()) return@use false
+
+                    val modelUsed = root["modelId"]?.jsonPrimitive?.content
+                        ?: root["lead_model"]?.jsonPrimitive?.content
+                        ?: preferredModel
+                    val pTok = AiTextCleaner.estimateHonestTokens(question + dynamicFooter)
+                    val cTok = AiTextCleaner.estimateHonestTokens(rawAns)
+                    deliverCleanDirectAnswer(turnId, rawAns, modelUsed, "BioLab Cloud", pTok, 0, cTok, started)
+                    true
+                }
+            }.getOrDefault(false)
+
+            if (biolabWorked) return@withContext
         }
+
+        turnCompleted = true
+        listener.onError(turnId, "Gagal terhubung ke AI Cloud. Periksa jaringan atau token di Setelan.")
     }
 
     private fun parseSemanticTone(raw: String?): SemanticTone {

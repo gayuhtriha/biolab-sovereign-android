@@ -56,7 +56,7 @@ data class BiolabUiState(
     val themeMode: LiquidThemeMode = LiquidThemeMode.PEARL_LIGHT,
     val nativeMode: NativeAppMode = NativeAppMode.DAILY,
     val activeSegment: MainSegment = MainSegment.HARI_INI,
-    val preferredModelId: String = "gemini-2.5-flash",
+    val preferredModelId: String = "claude-haiku-5-5",
     val liveLlm: LiveAnsweringLlmState = LiveAnsweringLlmState(),
     val unhingedFreeAiMode: Boolean = true,
     val routingOptimizationMsg: String = "",
@@ -302,8 +302,10 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
             it.copy(
                 monitoring = it.monitoring.copy(
                     sessionPromptTokens = 0,
+                    sessionCachedTokens = 0,
                     sessionCompletionTokens = 0,
                     total24hPromptTokens = 0,
+                    total24hCachedTokens = 0,
                     total24hCompletionTokens = 0,
                     sessionCostUsd = 0.0,
                     cumulativeCostUsd = 0.0
@@ -748,6 +750,7 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
         leadModel: String,
         routeLabel: String,
         promptTokens: Int,
+        cachedPromptTokens: Int,
         completionTokens: Int,
         tokPerSec: Double,
         latencyMs: Long,
@@ -758,7 +761,7 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
             localStore.addJournalEvent(todayIsoDate(), "Konteks Percakapan", loggedContextEvent, false, auto = true)
             reloadLocalDatabase()
         }
-        val turnCostUsd = AiTextCleaner.computeModelCostUsd(leadModel, promptTokens, completionTokens)
+        val turnCostUsd = AiTextCleaner.computeModelCostUsd(leadModel, promptTokens, completionTokens, cachedPromptTokens)
         val friendly = AiTextCleaner.friendlyModelName(leadModel)
 
         _uiState.update { state ->
@@ -776,7 +779,8 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
                 status = "VERIFIED",
                 verified = true,
                 summary = fullAnswer.take(90),
-                costUsd = turnCostUsd
+                costUsd = turnCostUsd,
+                cachedTokens = cachedPromptTokens
             )
             state.copy(
                 liveLlm = buildLiveLlmState(
@@ -788,8 +792,10 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
                 ),
                 monitoring = state.monitoring.copy(
                     sessionPromptTokens = state.monitoring.sessionPromptTokens + promptTokens,
+                    sessionCachedTokens = state.monitoring.sessionCachedTokens + cachedPromptTokens,
                     sessionCompletionTokens = state.monitoring.sessionCompletionTokens + completionTokens,
                     total24hPromptTokens = vault.total24hPromptTokens,
+                    total24hCachedTokens = vault.total24hCachedTokens,
                     total24hCompletionTokens = vault.total24hCompletionTokens,
                     sessionCostUsd = state.monitoring.sessionCostUsd + turnCostUsd,
                     cumulativeCostUsd = vault.totalCumulativeCostUsdMicros / 1_000_000.0,
@@ -807,6 +813,7 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
                             isStreaming = false,
                             leadModelUsed = leadModel,
                             promptTokensEst = promptTokens,
+                            cachedTokensEst = cachedPromptTokens,
                             completionTokensEst = completionTokens
                         )
                     } else t
