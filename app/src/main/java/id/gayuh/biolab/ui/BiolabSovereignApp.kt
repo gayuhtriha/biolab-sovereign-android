@@ -84,6 +84,7 @@ import id.gayuh.biolab.data.SyncProgressState
 import id.gayuh.biolab.network.WssConnectionState
 import id.gayuh.biolab.ui.components.AerobicPmcAndLoadCard
 import id.gayuh.biolab.ui.components.AnimatedWeatherSystemCard
+import id.gayuh.biolab.ui.components.GayuhHealthV17HomeWawasanAndParitySection
 import id.gayuh.biolab.ui.components.AutonomicAndSleepArchitectureCard
 import id.gayuh.biolab.ui.components.BaselinePositionTile
 import id.gayuh.biolab.ui.components.ChatVisualBlockCard
@@ -276,6 +277,18 @@ fun BiolabSovereignApp(
                                     AnimatedWeatherSystemCard(
                                         weather = state.weather,
                                         onRefreshLiveWeather = { viewModel.refreshLiveWeather() }
+                                    )
+                                }
+
+                                item(key = "v17_home_wawasan_and_parity") {
+                                    GayuhHealthV17HomeWawasanAndParitySection(
+                                        rows = state.dailyRows,
+                                        advPhys = state.advancedPhysiology,
+                                        sports = state.sportSessions,
+                                        weather = state.weather,
+                                        lastCheckedWib = state.syncProgress.lastCheckedWib,
+                                        vault = viewModel.vault,
+                                        onAskAi = { q -> viewModel.submitChatQuestion(q, source = "text") }
                                     )
                                 }
 
@@ -704,7 +717,7 @@ private fun LiveDataFreshnessAndSyncCard(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Data terbaru: ${sync.latestDataDate}",
+                text = "Data terbaru: ${sync.latestDataDate.take(16).replace('T', ' ')}",
                 color = p.textPrimary,
                 fontSize = 12.8.sp,
                 fontWeight = FontWeight.SemiBold
