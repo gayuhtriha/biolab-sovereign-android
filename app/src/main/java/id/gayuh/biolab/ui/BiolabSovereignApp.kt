@@ -289,7 +289,8 @@ fun BiolabSovereignApp(
                                         onAskAi = { q -> viewModel.submitChatQuestion(q, source = "text") }
                                     )
                                 }
-                                    )
+
+                                )
                                 }
 
                                 if (state.dailyRows.isNotEmpty()) {
