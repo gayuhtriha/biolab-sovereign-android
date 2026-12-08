@@ -277,6 +277,8 @@ fun BiolabSovereignApp(
                                     AnimatedWeatherSystemCard(
                                         weather = state.weather,
                                         onRefreshLiveWeather = { viewModel.refreshLiveWeather() }
+                                    )
+                                }
 
                                 item(key = "v17_home_wawasan_and_parity") {
                                     GayuhHealthV17HomeWawasanAndParitySection(
@@ -292,13 +294,8 @@ fun BiolabSovereignApp(
                                         biolabWebUrl = viewModel.vault.biolabWebUrl,
                                         biolabSyncToken = viewModel.vault.biolabSyncToken,
                                         hmacSecret = viewModel.vault.deviceHmacSecret,
-                                        onAskAi = { q -> viewModel.submitChatQuestion(q) }
+                                        onAskAi = { q -> viewModel.submitChatQuestion(q, source = "text") }
                                     )
-                                }
-                                    )
-                                }
-
-                                )
                                 }
 
                                 if (state.dailyRows.isNotEmpty()) {
@@ -726,7 +723,7 @@ private fun LiveDataFreshnessAndSyncCard(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Data terbaru: ${sync.latestDataDate.take(16).replace('T', ' ')}",
+                text = "Data terbaru: ${sync.latestDataDate}",
                 color = p.textPrimary,
                 fontSize = 12.8.sp,
                 fontWeight = FontWeight.SemiBold
