@@ -277,8 +277,6 @@ fun BiolabSovereignApp(
                                     AnimatedWeatherSystemCard(
                                         weather = state.weather,
                                         onRefreshLiveWeather = { viewModel.refreshLiveWeather() }
-                                    )
-                                }
 
                                 item(key = "v17_home_wawasan_and_parity") {
                                     GayuhHealthV17HomeWawasanAndParitySection(
@@ -289,6 +287,8 @@ fun BiolabSovereignApp(
                                         lastCheckedWib = state.syncProgress.lastCheckedWib,
                                         vault = viewModel.vault,
                                         onAskAi = { q -> viewModel.submitChatQuestion(q, source = "text") }
+                                    )
+                                }
                                     )
                                 }
 
