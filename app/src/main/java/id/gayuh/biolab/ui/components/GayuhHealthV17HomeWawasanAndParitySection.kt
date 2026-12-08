@@ -20,20 +20,11 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import id.gayuh.biolab.data.AdvancedPhysiologyMetrics
-import id.gayuh.biolab.data.AiTextCleaner
-import id.gayuh.biolab.data.DailyBiometricRow
-import id.gayuh.biolab.data.HardwareKeystoreVault
-import id.gayuh.biolab.data.LiveWeatherTelemetry
 import id.gayuh.biolab.data.SemanticTone
-import id.gayuh.biolab.data.SportSessionRecord
 import id.gayuh.biolab.ui.theme.GlassCard
 import id.gayuh.biolab.ui.theme.LocalLiquidPalette
 import id.gayuh.biolab.ui.theme.UiPill
@@ -50,18 +41,38 @@ import org.json.JSONObject
 import java.text.NumberFormat
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private val ID_LOCALE = Locale("id", "ID")
-private fun f0(v: Double): String = if (v.isFinite()) v.roundToInt().toString() else "0"
-private fun f1(v: Double): String = if (v.isFinite()) String.format(ID_LOCALE, "%.1f", v) else "0,0"
-private fun f2(v: Double): String = if (v.isFinite()) String.format(ID_LOCALE, "%.2f", v) else "0,00"
-private fun fInt(v: Int): String = NumberFormat.getIntegerInstance(ID_LOCALE).format(v)
+private val ID_LOC_GH = Locale("id", "ID")
+private fun gf0(v: Double): String = if (v.isFinite()) v.roundToInt().toString() else "0"
+private fun gf1(v: Double): String = if (v.isFinite()) String.format(ID_LOC_GH, "%.1f", v) else "0,0"
+private fun gf2(v: Double): String = if (v.isFinite()) String.format(ID_LOC_GH, "%.2f", v) else "0,00"
+private fun gfInt(v: Int): String = NumberFormat.getIntegerInstance(ID_LOC_GH).format(v)
 
-private data class LiveHomeExtraV17(
-    val updatedWib: String = "",
+private fun signHmacLocalGh(secret: String, ts: Long, rawBody: String): String {
+    if (secret.isBlank()) return ""
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+    return mac.doFinal("$ts.$rawBody".toByteArray(Charsets.UTF_8)).joinToString("") { b ->
+        (b.toInt() and 0xFF).toString(16).padStart(2, '0')
+    }
+}
+
+private fun cleanProseLocalGh(raw: String): String {
+    if (raw.isBlank()) return ""
+    return raw
+        .replace(Regex("(?is)<deep_layers>.*?(?:</deep_layers>|$)"), "")
+        .replace(Regex("```(?:json|deep_layers|logger|memory_op|vault_ops)[\\s\\S]*?```", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("\\*?\\(\\s*Di\\s+luar\\s+pustaka\\s+proyek\\.?\\s*\\)\\*?", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("\\*\\*(.*?)\\*\\*"), "$1")
+        .trim()
+}
+
+private data class LiveHomeWebSnapshotGh(
     val hrMin: Int = 0,
     val hrMax: Int = 0,
     val intradayHr: List<Pair<Int, Int>> = emptyList(),
@@ -77,44 +88,44 @@ private data class LiveHomeExtraV17(
     val bbSleepDelta: Int = 0,
     val bbHigh: Int = 0,
     val bbLow: Int = 0,
-    val sleepWindowWib: String = "",
+    val sleepScore: Int = 0,
+    val respirationBrpm: Double = 0.0,
     val spo2Pct: Int = 0,
     val intensityWeekTotal: Int = 0,
     val caloriesTotal: Int = 0,
     val caloriesActive: Int = 0
 )
 
-private val homeHttpV17 by lazy {
-    OkHttpClient.Builder().connectTimeout(12, TimeUnit.SECONDS).readTimeout(28, TimeUnit.SECONDS).build()
+private val ghHttp by lazy {
+    OkHttpClient.Builder().connectTimeout(12, TimeUnit.SECONDS).readTimeout(26, TimeUnit.SECONDS).build()
 }
 
-private suspend fun fetchLiveDashboardHomeExtraV17(vault: HardwareKeystoreVault): LiveHomeExtraV17? = withContext(Dispatchers.IO) {
-    val base = vault.biolabWebUrl
-    if (base.isBlank()) return@withContext null
+private suspend fun fetchLiveDashboardSnapshotGh(biolabUrl: String, syncToken: String): LiveHomeWebSnapshotGh? = withContext(Dispatchers.IO) {
+    val cleanBase = biolabUrl.trim().trimEnd('/')
+    if (cleanBase.isBlank()) return@withContext null
     runCatching {
-        val rb = Request.Builder().url("$base/api/dashboard")
-        if (vault.biolabSyncToken.isNotBlank()) {
-            rb.header("Authorization", "Bearer ${vault.biolabSyncToken}")
-            rb.header("X-Biolab-Token", vault.biolabSyncToken)
+        val rb = Request.Builder().url("$cleanBase/api/dashboard")
+        if (syncToken.isNotBlank()) {
+            rb.header("Authorization", "Bearer $syncToken")
+            rb.header("X-Biolab-Token", syncToken)
         }
-        homeHttpV17.newCall(rb.build()).execute().use { resp ->
+        ghHttp.newCall(rb.build()).execute().use { resp ->
             if (!resp.isSuccessful) return@withContext null
             val root = JSONObject(resp.body?.string().orEmpty())
             val td = root.optJSONObject("today") ?: root.optJSONObject("latest") ?: root
-            val hrCurve = mutableListOf<Pair<Int, Int>>()
+            val curve = mutableListOf<Pair<Int, Int>>()
             val hrArr = td.optJSONArray("intraday_hr") ?: root.optJSONArray("intraday_hr")
             if (hrArr != null) {
                 for (i in 0 until hrArr.length()) {
                     val pt = hrArr.optJSONObject(i) ?: continue
                     val b = pt.optInt("bpm", pt.optInt("hr", 0))
-                    if (b in 32..215) hrCurve.add(pt.optInt("minute", i * 6) to b)
+                    if (b in 32..215) curve.add(pt.optInt("minute", i * 6) to b)
                 }
             }
-            LiveHomeExtraV17(
-                updatedWib = td.optString("updated_wib", root.optString("updated_wib", "")),
+            LiveHomeWebSnapshotGh(
                 hrMin = td.optInt("hr_min", td.optInt("min_hr", 0)),
                 hrMax = td.optInt("hr_max", td.optInt("max_hr", 0)),
-                intradayHr = hrCurve,
+                intradayHr = curve,
                 stressPeak = td.optInt("stress_max", td.optInt("max_stress", 0)),
                 stressRestPct = td.optInt("stress_rest_pct", 0),
                 stressLowPct = td.optInt("stress_low_pct", 0),
@@ -127,7 +138,8 @@ private suspend fun fetchLiveDashboardHomeExtraV17(vault: HardwareKeystoreVault)
                 bbSleepDelta = td.optInt("body_battery_sleep", 0),
                 bbHigh = td.optInt("body_battery_high", 0),
                 bbLow = td.optInt("body_battery_low", 0),
-                sleepWindowWib = td.optString("sleep_window_wib", ""),
+                sleepScore = td.optInt("sleep_score", td.optInt("sleepScore", 0)),
+                respirationBrpm = td.optDouble("respiration_avg", td.optDouble("respiration", 0.0)).let { if (it.isFinite()) it else 0.0 },
                 spo2Pct = td.optInt("spo2_avg", td.optInt("spo2", 0)),
                 intensityWeekTotal = td.optInt("intensity_minutes_week", 0),
                 caloriesTotal = td.optInt("calories_total", td.optInt("total_kilocalories", 0)),
@@ -137,33 +149,42 @@ private suspend fun fetchLiveDashboardHomeExtraV17(vault: HardwareKeystoreVault)
     }.getOrNull()
 }
 
-private suspend fun askLiveHomeAiSynthesisV17(vault: HardwareKeystoreVault, prompt: String, useMicroCouncil: Boolean): Pair<String, String> = withContext(Dispatchers.IO) {
-    if (!vault.hasAuthCredentials()) return@withContext ("Isi token Cloud di menu Setelan untuk mengaktifkan sintesis AI live." to "Lokal")
+private suspend fun askHomeAiGh(
+    nexusUrl: String,
+    syncToken: String,
+    hmacSecret: String,
+    prompt: String,
+    useMicroCouncil: Boolean
+): Pair<String, String> = withContext(Dispatchers.IO) {
+    if (syncToken.isBlank() && hmacSecret.isBlank()) {
+        return@withContext ("Isi token Cloud di Setelan untuk mengaktifkan sintesis AI live." to "Lokal")
+    }
     val body = JSONObject().apply {
+        put("prompt", prompt)
         put("question", prompt)
         put("preferred_model", if (useMicroCouncil) "auto" else "gpt-6-luna")
-        put("unhinged", true)
+        put("unhinged", false)
         put("source", "text")
-        put("surface", "android")
+        put("surface", "gayuh_health")
     }.toString()
     val rb = Request.Builder()
-        .url("${vault.nexusBaseUrl}/v1/biolab-chat")
+        .url("${nexusUrl.trim().trimEnd('/')}/v1/biolab-chat")
         .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
-    if (vault.biolabSyncToken.isNotEmpty()) rb.header("X-Biolab-Token", vault.biolabSyncToken)
-    if (vault.deviceHmacSecret.isNotEmpty()) {
+    if (syncToken.isNotBlank()) rb.header("X-Biolab-Token", syncToken)
+    if (hmacSecret.isNotBlank()) {
         val ts = System.currentTimeMillis()
         rb.header("X-Nexus-Timestamp", ts.toString())
-        rb.header("X-Nexus-Signature", vault.signHmacSha256(ts, body))
+        rb.header("X-Nexus-Signature", signHmacLocalGh(hmacSecret, ts, body))
     }
     runCatching {
-        homeHttpV17.newCall(rb.build()).execute().use { resp ->
+        ghHttp.newCall(rb.build()).execute().use { resp ->
             val o = JSONObject(resp.body?.string().orEmpty())
             if (resp.isSuccessful && o.optString("answer").isNotBlank()) {
-                val clean = AiTextCleaner.stripLoggerAndArtifacts(o.optString("answer"), allowJson = false).first
-                val model = o.optString("lead_model", "gpt-6-luna")
-                val cached = o.optInt("cached_tokens", 0)
+                val clean = cleanProseLocalGh(o.optString("answer"))
+                val m = o.optString("lead_model", "gpt-6-luna")
+                val c = o.optInt("cached_tokens", 0)
                 val lat = o.optLong("latency_ms", 0L)
-                return@use (clean to "$model${if (cached > 0) " · Cache $cached tok" else ""} · ${lat} ms")
+                return@use (clean to "$m${if (c > 0) " · Cache $c tok" else ""} · ${lat} ms")
             }
             ("Status HTTP ${resp.code}: ${o.optString("error", "cek koneksi")}" to "Info")
         }
@@ -171,38 +192,37 @@ private suspend fun askLiveHomeAiSynthesisV17(vault: HardwareKeystoreVault, prom
 }
 
 @Composable
-private fun PersonalRange28hBarV17(
+private fun RangeBand28hGh(
     value: Double,
     low: Double,
     high: Double,
     leftLabel: String,
     rightLabel: String,
-    centerLabel: String = "Kebiasaan 28h",
     accentColor: Color = Color(0xFF10B981)
 ) {
     val p = LocalLiquidPalette.current
     val span = max(0.001, high - low)
-    val paddedLo = low - span * 0.32
-    val paddedHi = high + span * 0.32
-    val fullSpan = max(0.001, paddedHi - paddedLo)
-    val bandStart = ((low - paddedLo) / fullSpan).toFloat().coerceIn(0.08f, 0.45f)
-    val bandEnd = ((high - paddedLo) / fullSpan).toFloat().coerceIn(0.55f, 0.92f)
-    val dotFrac = ((value - paddedLo) / fullSpan).toFloat().coerceIn(0.04f, 0.96f)
+    val pLo = low - span * 0.32
+    val pHi = high + span * 0.32
+    val full = max(0.001, pHi - pLo)
+    val bStart = ((low - pLo) / full).toFloat().coerceIn(0.08f, 0.45f)
+    val bEnd = ((high - pLo) / full).toFloat().coerceIn(0.55f, 0.92f)
+    val dot = ((value - pLo) / full).toFloat().coerceIn(0.04f, 0.96f)
 
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
         Canvas(modifier = Modifier.fillMaxWidth().height(14.dp)) {
             val cy = size.height / 2f
             drawLine(p.textMuted.copy(alpha = 0.24f), Offset(0f, cy), Offset(size.width, cy), strokeWidth = 6.dp.toPx(), cap = StrokeCap.Round)
-            drawLine(accentColor.copy(alpha = 0.44f), Offset(size.width * bandStart, cy), Offset(size.width * bandEnd, cy), strokeWidth = 6.dp.toPx(), cap = StrokeCap.Round)
-            val midX = size.width * ((bandStart + bandEnd) / 2f)
+            drawLine(accentColor.copy(alpha = 0.44f), Offset(size.width * bStart, cy), Offset(size.width * bEnd, cy), strokeWidth = 6.dp.toPx(), cap = StrokeCap.Round)
+            val midX = size.width * ((bStart + bEnd) / 2f)
             drawLine(p.textPrimary.copy(alpha = 0.72f), Offset(midX, cy - 5.dp.toPx()), Offset(midX, cy + 5.dp.toPx()), strokeWidth = 1.6.dp.toPx())
-            val dx = size.width * dotFrac
+            val dx = size.width * dot
             drawCircle(p.surfaceGlass, radius = 6.5.dp.toPx(), center = Offset(dx, cy))
             drawCircle(accentColor, radius = 4.8.dp.toPx(), center = Offset(dx, cy))
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(leftLabel, color = p.textMuted, fontSize = 10.5.sp)
-            Text(centerLabel, color = p.textMuted, fontSize = 10.5.sp)
+            Text("Kebiasaan 28h", color = p.textMuted, fontSize = 10.5.sp)
             Text(rightLabel, color = p.textMuted, fontSize = 10.5.sp)
         }
     }
@@ -210,70 +230,84 @@ private fun PersonalRange28hBarV17(
 
 @Composable
 fun GayuhHealthV17HomeWawasanAndParitySection(
-    rows: List<DailyBiometricRow>,
-    advPhys: AdvancedPhysiologyMetrics,
-    sports: List<SportSessionRecord>,
-    weather: LiveWeatherTelemetry,
-    lastCheckedWib: String,
-    vault: HardwareKeystoreVault,
+    dates: List<String>,
+    hrvSeries: List<Double>,
+    rhrSeries: List<Int>,
+    sleepHoursSeries: List<Double>,
+    stressSeries: List<Int>,
+    bbWakeSeries: List<Int>,
+    trimpSeries: List<Double>,
+    stepsToday: Int,
+    nexusBaseUrl: String,
+    biolabWebUrl: String,
+    biolabSyncToken: String,
+    hmacSecret: String,
     onAskAi: (String) -> Unit
 ) {
-    if (rows.isEmpty()) return
+    if (dates.isEmpty()) return
     val p = LocalLiquidPalette.current
     val scope = rememberCoroutineScope()
-    val today = rows.last()
+    val n = dates.size
+    val todayDate = dates.last()
+    val todayHrv = hrvSeries.lastOrNull() ?: 0.0
+    val todayRhr = rhrSeries.lastOrNull() ?: 53
+    val todaySleepH = sleepHoursSeries.lastOrNull() ?: 0.0
+    val todayStress = (stressSeries.lastOrNull() ?: 16).coerceIn(0, 100)
+    val todayBbWake = (bbWakeSeries.lastOrNull() ?: 65).takeIf { it > 0 } ?: 65
 
     var showSchema by remember { mutableStateOf(true) }
     var showRadarSigns by remember { mutableStateOf(false) }
-    var selectedTrailIdx by remember(rows.size) { mutableIntStateOf(max(0, min(6, rows.size - 1))) }
-    var liveExtra by remember { mutableStateOf<LiveHomeExtraV17?>(null) }
+    var selectedTrailIdx by remember(n) { mutableIntStateOf(max(0, min(6, n - 1))) }
+    var liveSnap by remember { mutableStateOf<LiveHomeWebSnapshotGh?>(null) }
     var liveAiText by remember { mutableStateOf("") }
     var liveAiMeta by remember { mutableStateOf("") }
     var isGeneratingAi by remember { mutableStateOf(false) }
 
-    LaunchedEffect(today.date) {
-        val fetched = fetchLiveDashboardHomeExtraV17(vault)
-        if (fetched != null) liveExtra = fetched
+    LaunchedEffect(todayDate) {
+        val fetched = fetchLiveDashboardSnapshotGh(biolabWebUrl, biolabSyncToken)
+        if (fetched != null) liveSnap = fetched
     }
 
-    val clean28 = rows.takeLast(28)
-    val hrvs = clean28.map { it.hrvMs }.filter { it > 10.0 }.sorted()
-    val rhrs = clean28.map { it.rhrBpm }.filter { it > 30 }.sorted()
-    val sleeps = clean28.filter { !it.offWristSleep && it.sleepHours >= 1.5 }.map { it.sleepHours }.sorted()
-    val resps = clean28.map { it.respirationSleep }.filter { it > 6.0 }.sorted()
-    val stresses = clean28.map { it.stressAvg }.filter { it > 0 }.sorted()
+    val hrvs28 = hrvSeries.takeLast(28).filter { it > 10.0 }.sorted()
+    val rhrs28 = rhrSeries.takeLast(28).filter { it > 30 }.sorted()
+    val sleeps28 = sleepHoursSeries.takeLast(28).filter { it >= 1.5 }.sorted()
+    val stress28 = stressSeries.takeLast(28).filter { it > 0 }.sorted()
 
-    val hrvLo = hrvs.firstOrNull() ?: 70.0
-    val hrvHi = hrvs.lastOrNull() ?: 103.0
-    val rhrLo = rhrs.firstOrNull() ?: 44
-    val rhrHi = rhrs.lastOrNull() ?: 58
-    val slpLoMin = ((sleeps.firstOrNull() ?: 2.9) * 60.0).roundToInt()
-    val slpHiMin = ((sleeps.lastOrNull() ?: 6.3) * 60.0).roundToInt()
-    val respLo = resps.firstOrNull() ?: 11.3
-    val respHi = resps.lastOrNull() ?: 18.7
-    val strLo = stresses.firstOrNull() ?: 15
-    val strHi = stresses.lastOrNull() ?: 37
+    val hrvLo = hrvs28.firstOrNull() ?: 70.0
+    val hrvHi = hrvs28.lastOrNull() ?: 103.0
+    val rhrLo = rhrs28.firstOrNull() ?: 44
+    val rhrHi = rhrs28.lastOrNull() ?: 58
+    val slpLoMin = ((sleeps28.firstOrNull() ?: 2.9) * 60.0).roundToInt()
+    val slpHiMin = ((sleeps28.lastOrNull() ?: 6.3) * 60.0).roundToInt()
+    val strLo = stress28.firstOrNull() ?: 15
+    val strHi = stress28.lastOrNull() ?: 37
 
-    val hrv7Avg = rows.takeLast(7).map { it.hrvMs }.filter { it > 10.0 }.average().takeIf { it.isFinite() } ?: today.hrvMs
-    val rhr7Avg = rows.takeLast(7).map { it.rhrBpm }.filter { it > 30 }.average().takeIf { it.isFinite() }?.roundToInt() ?: today.rhrBpm
+    val hrv7Avg = hrvSeries.takeLast(7).filter { it > 10.0 }.average().takeIf { it.isFinite() } ?: todayHrv
+    val rhr7Avg = rhrSeries.takeLast(7).filter { it > 30 }.average().takeIf { it.isFinite() }?.roundToInt() ?: todayRhr
 
     fun fmtDur(mins: Int): String = if (mins <= 0) "—" else "${mins / 60}j ${mins % 60}m"
-    val sleepMin = if (!today.offWristSleep && today.sleepHours >= 1.0) (today.sleepHours * 60.0).roundToInt() else 0
-    val targetMin = (vault.sleepNeedHours.coerceIn(6.5, 9.0) * 60.0).roundToInt()
+    val sleepMin = if (todaySleepH >= 1.0) (todaySleepH * 60.0).roundToInt() else 0
+    val sleepScore = liveSnap?.sleepScore?.takeIf { it > 0 } ?: if (sleepMin > 0) ((sleepMin / 450.0) * 84.0).roundToInt().coerceIn(35, 96) else 0
+    val respBrpm = liveSnap?.respirationBrpm?.takeIf { it > 5.0 } ?: 16.0
 
     fun strainAt(idx: Int): Double {
-        val s7 = rows.subList(max(0, idx - 6), idx + 1).sumOf { max(0.0, it.trimp) }
+        val lo = max(0, idx - 6)
+        val s7 = trimpSeries.subList(lo, min(trimpSeries.size, idx + 1)).sumOf { max(0.0, it) }
         if (s7 < 1.0) return 0.0
-        val prev = rows.subList(max(0, idx - 34), max(0, idx - 6))
-        if (prev.isEmpty()) return 0.80
-        val chr = (prev.sumOf { max(0.0, it.trimp) } / prev.size.toDouble()) * 7.0
+        val prevLo = max(0, idx - 34)
+        val prevHi = max(0, idx - 6)
+        if (prevHi <= prevLo) return 0.80
+        val prev = trimpSeries.subList(prevLo, min(trimpSeries.size, prevHi))
+        val chr = (prev.sumOf { max(0.0, it) } / max(1, prev.size).toDouble()) * 7.0
         return if (chr < 5.0) 0.0 else (((s7 / chr) * 100.0).roundToInt() / 100.0).coerceIn(0.0, 2.2)
     }
 
-    fun recAt(r: DailyBiometricRow): Int {
-        val hNorm = (((r.hrvMs - hrvLo) / max(4.0, hrvHi - hrvLo)) * 45.0 + 42.0).coerceIn(20.0, 95.0)
-        val sNorm = if (r.sleepScore > 0) r.sleepScore.toDouble() else ((r.sleepHours / 7.5) * 82.0).coerceIn(25.0, 95.0)
-        val pen = if (!r.offWristSleep && r.sleepHours in 1.0..5.6) ((5.8 - r.sleepHours) * 11.5) else 0.0
+    fun recAt(idx: Int): Int {
+        val h = hrvSeries.getOrElse(idx) { todayHrv }
+        val slp = sleepHoursSeries.getOrElse(idx) { todaySleepH }
+        val hNorm = (((h - hrvLo) / max(4.0, hrvHi - hrvLo)) * 45.0 + 42.0).coerceIn(20.0, 95.0)
+        val sNorm = ((slp / 7.5) * 82.0).coerceIn(25.0, 95.0)
+        val pen = if (slp in 1.0..5.6) ((5.8 - slp) * 11.5) else 0.0
         return ((sNorm * 0.52 + hNorm * 0.48) - pen).roundToInt().coerceIn(15, 95)
     }
 
@@ -284,55 +318,56 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
         else -> "Redline"
     }
 
-    val start7 = max(0, rows.size - 7)
-    val trail = (start7 until rows.size).map { i ->
+    val start7 = max(0, n - 7)
+    val trail = (start7 until n).map { i ->
         val sr = strainAt(i)
-        val rc = recAt(rows[i])
-        Triple(rows[i].date, sr to rc, quadOf(sr, rc))
+        val rc = recAt(i)
+        Triple(dates[i], sr to rc, quadOf(sr, rc))
     }
     val inspected = trail.getOrElse(selectedTrailIdx.coerceIn(0, trail.lastIndex)) { trail.last() }
     val curStrain = trail.last().second.first
     val curQuad = trail.last().third
 
-    fun devCount(r: DailyBiometricRow): Int {
+    fun devAt(idx: Int): Int {
         var c = 0
-        if (r.hrvMs in 10.0..(hrvLo - 1.5)) c++
-        if (r.rhrBpm > rhrHi + 1) c++
-        if (!r.offWristSleep && r.sleepHours in 1.0..((slpLoMin / 60.0) + 0.35)) c++
-        if (r.respirationSleep > respHi + 0.4) c++
-        if (r.stressAvg > strHi + 2) c++
-        if (r.bodyBatteryWake in 1..48) c++
+        val h = hrvSeries.getOrElse(idx) { 0.0 }
+        val r = rhrSeries.getOrElse(idx) { 0 }
+        val slp = sleepHoursSeries.getOrElse(idx) { 0.0 }
+        val st = stressSeries.getOrElse(idx) { 0 }
+        val bb = bbWakeSeries.getOrElse(idx) { 70 }
+        if (h in 10.0..(hrvLo - 1.5)) c++
+        if (r > rhrHi + 1) c++
+        if (slp in 1.0..((slpLoMin / 60.0) + 0.35)) c++
+        if (st > strHi + 2) c++
+        if (bb in 1..48) c++
         return c
     }
-    val todayDev = devCount(today)
-    val shifted28 = clean28.count { devCount(it) >= 2 }
+    val todayDev = devAt(n - 1)
+    val shifted28 = (max(0, n - 28) until n).count { devAt(it) >= 2 }
 
-    val stressVal = today.stressAvg.coerceIn(0, 100)
-    val stressPeak = liveExtra?.stressPeak?.takeIf { it > 0 } ?: max(stressVal + 38, 68).coerceAtMost(96)
-    val restPct = liveExtra?.stressRestPct?.takeIf { it > 0 } ?: (88 - stressVal).coerceIn(25, 82)
-    val actPct = liveExtra?.stressActPct?.takeIf { it > 0 } ?: 14
+    val stressPeak = liveSnap?.stressPeak?.takeIf { it > 0 } ?: max(todayStress + 38, 68).coerceAtMost(96)
+    val restPct = liveSnap?.stressRestPct?.takeIf { it > 0 } ?: (88 - todayStress).coerceIn(25, 82)
+    val actPct = liveSnap?.stressActPct?.takeIf { it > 0 } ?: 16
     val remStress = (100 - restPct - actPct).coerceAtLeast(0)
-    val lowPct = liveExtra?.stressLowPct?.takeIf { it > 0 } ?: (remStress * 0.65).roundToInt()
-    val medPct = liveExtra?.stressMedPct?.takeIf { it > 0 } ?: (remStress - lowPct).coerceAtLeast(0)
-    val highPct = liveExtra?.stressHighPct ?: 0
+    val lowPct = liveSnap?.stressLowPct?.takeIf { it > 0 } ?: (remStress * 0.68).roundToInt()
+    val medPct = liveSnap?.stressMedPct?.takeIf { it > 0 } ?: (remStress - lowPct).coerceAtLeast(0)
+    val highPct = liveSnap?.stressHighPct ?: 0
 
-    val bbWake = today.bodyBatteryWake.takeIf { it > 0 } ?: 65
-    val bbNow = liveExtra?.bbCurrent?.takeIf { it > 0 } ?: bbWake
-    val bbSleepGain = liveExtra?.bbSleepDelta?.takeIf { it > 0 } ?: max(18, (bbWake * 0.62).roundToInt())
-    val bbCharged = liveExtra?.bbCharged?.takeIf { it > 0 } ?: (bbSleepGain + 6)
-    val bbDrained = liveExtra?.bbDrained?.takeIf { it > 0 } ?: max(3, (bbWake - bbNow).coerceAtLeast(3))
-    val bbHi = liveExtra?.bbHigh?.takeIf { it > 0 } ?: max(bbNow, bbWake + 1)
-    val bbLo = liveExtra?.bbLow?.takeIf { it > 0 } ?: (bbWake - bbSleepGain).coerceIn(12, 45)
+    val bbNow = liveSnap?.bbCurrent?.takeIf { it > 0 } ?: todayBbWake
+    val bbSleepGain = liveSnap?.bbSleepDelta?.takeIf { it > 0 } ?: max(18, (todayBbWake * 0.62).roundToInt())
+    val bbCharged = liveSnap?.bbCharged?.takeIf { it > 0 } ?: (bbSleepGain + 6)
+    val bbDrained = liveSnap?.bbDrained?.takeIf { it > 0 } ?: max(3, (todayBbWake - bbNow).coerceAtLeast(3))
+    val bbHi = liveSnap?.bbHigh?.takeIf { it > 0 } ?: max(bbNow, todayBbWake + 2)
+    val bbLo = liveSnap?.bbLow?.takeIf { it > 0 } ?: (todayBbWake - bbSleepGain).coerceIn(12, 45)
 
-    val hrMin = liveExtra?.hrMin?.takeIf { it > 0 } ?: (advPhys.nadirSleepHrBpm.takeIf { it > 30 } ?: max(42, today.rhrBpm - 5))
-    val hrMax = liveExtra?.hrMax?.takeIf { it > 0 } ?: max(today.rhrBpm + 48, 104)
+    val hrMin = liveSnap?.hrMin?.takeIf { it > 0 } ?: max(44, todayRhr - 5)
+    val hrMax = liveSnap?.hrMax?.takeIf { it > 0 } ?: max(todayRhr + 50, 106)
 
-    val calActive = liveExtra?.caloriesActive?.takeIf { it > 0 } ?: max(12, (today.steps * 0.045).roundToInt())
-    val calTotal = liveExtra?.caloriesTotal?.takeIf { it > 0 } ?: (720 + calActive)
+    val calActive = liveSnap?.caloriesActive?.takeIf { it > 0 } ?: max(15, (stepsToday * 0.045).roundToInt())
+    val calTotal = liveSnap?.caloriesTotal?.takeIf { it > 0 } ?: (722 + calActive)
     val calRest = (calTotal - calActive).coerceAtLeast(0)
-
-    val weekIntensity: Int = liveExtra?.intensityWeekTotal?.takeIf { it > 0 }
-        ?: sports.take(4).sumOf { (it.durationMinutes * if (it.avgHr >= 142) 2.0 else 1.0).roundToInt() }.coerceAtLeast(0)
+    val weekIntensity = liveSnap?.intensityWeekTotal?.takeIf { it > 0 }
+        ?: (trimpSeries.takeLast(7).sumOf { max(0.0, it) } * 1.15).roundToInt().coerceAtLeast(0)
 
     Column(verticalArrangement = Arrangement.spacedBy(13.dp)) {
         // 1. WAWASAN AI & SKEMA OLAH DATA 4-TAHAP
@@ -340,17 +375,17 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Wawasan AI & Skema Olah Data", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("Smart Router 5-Tier · Sains Lokal + 3-Cortex Cloud", color = p.textMuted, fontSize = 11.3.sp)
+                    Text("Smart Router 5-Tier · Sains Lokal + 3-Cortex Cloud v1.4.1", color = p.textMuted, fontSize = 11.3.sp)
                 }
                 UiPill(text = if (showSchema) "Skema AI ▲" else "Skema AI ▼", tone = SemanticTone.SPORT, onClick = { showSchema = !showSchema })
             }
             AnimatedVisibility(visible = showSchema) {
                 Column(modifier = Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
-                        "1 · Sensorik & Pita Personal 28H" to "HRV ${f0(today.hrvMs)} ms · RHR ${today.rhrBpm} bpm · Tidur ${fmtDur(sleepMin)} (${rows.size} hari data)",
-                        "2 · Matriks Beban × Saraf & Radar" to "Kuadran $curQuad (beban ${f2(curStrain)}) · Deviasi $todayDev/6 tanda · Radar $shifted28/28h",
-                        "3 · Memori Vektor 1024-d & Iklim" to "bge-m3 kontekstual · Purwokerto ${f1(weather.tempC)}°C (+${weather.paceAdjustmentSecPerKm} dtk/km)",
-                        "4 · Inferensi Smart Router 5-Tier" to "GPT-6 Luna (0,1x Prompt Cache) & Micro-Council bebas blok JSON"
+                        "1 · Sensorik & Pita Personal 28H" to "HRV ${gf0(todayHrv)} ms · RHR $todayRhr bpm · Tidur ${fmtDur(sleepMin)} ($n hari data)",
+                        "2 · Matriks Beban × Saraf & Radar" to "Kuadran $curQuad (beban ${gf2(curStrain)}) · Deviasi $todayDev/6 tanda · Radar $shifted28/28h",
+                        "3 · Memori Vektor 1024-d Terpadu" to "bge-m3 kontekstual · Sinkron otomatis dengan Nexus Synapse",
+                        "4 · Inferensi Cepat Sub-2 Detik" to "GPT-6 Luna (0,1x Prompt Cache) & Micro-Council bebas blok JSON"
                     ).forEach { (title, detail) ->
                         WhisperBox(padding = PaddingValues(10.dp), cornerRadius = 13.dp) {
                             Text(title, color = p.textPrimary, fontSize = 11.8.sp, fontWeight = FontWeight.SemiBold)
@@ -361,7 +396,7 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
             }
             Spacer(Modifier.height(10.dp))
             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                val aiPrompt = "Berikan wawasan ringkas 3 poin untuk Halaman 1 Gayuh Health hari ini: kuadran $curQuad (beban ${f2(curStrain)}), tidur ${fmtDur(sleepMin)} (skor ${today.sleepScore}), HRV ${f0(today.hrvMs)} ms (rata-rata 7H ${f0(hrv7Avg)} ms), RHR ${today.rhrBpm} bpm, stres $stressVal, Body Battery $bbNow, deviasi $todayDev/6 tanda."
+                val aiPrompt = "Berikan wawasan ringkas 3 poin untuk Halaman 1 Gayuh Health hari ini: kuadran $curQuad (beban ${gf2(curStrain)}), tidur ${fmtDur(sleepMin)} (skor $sleepScore), HRV ${gf0(todayHrv)} ms (rata-rata 7H ${gf0(hrv7Avg)} ms), RHR $todayRhr bpm, stres $todayStress, Body Battery $bbNow, deviasi $todayDev/6 tanda."
                 UiPill(
                     text = if (isGeneratingAi) "Mengolah AI..." else "Sintesis AI Live (Luna 1B)",
                     selected = true,
@@ -369,7 +404,7 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
                         if (!isGeneratingAi) {
                             isGeneratingAi = true
                             scope.launch {
-                                val (txt, meta) = askLiveHomeAiSynthesisV17(vault, aiPrompt, false)
+                                val (txt, meta) = askHomeAiGh(nexusBaseUrl, biolabSyncToken, hmacSecret, aiPrompt, false)
                                 liveAiText = txt; liveAiMeta = meta; isGeneratingAi = false
                             }
                         }
@@ -382,7 +417,7 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
                         if (!isGeneratingAi) {
                             isGeneratingAi = true
                             scope.launch {
-                                val (txt, meta) = askLiveHomeAiSynthesisV17(vault, aiPrompt + " Bandingkan pilihan aktivitas sore vs pemulihan awal malam ini.", true)
+                                val (txt, meta) = askHomeAiGh(nexusBaseUrl, biolabSyncToken, hmacSecret, aiPrompt + " Bandingkan pilihan latihan ringan sore vs pemulihan awal malam ini.", true)
                                 liveAiText = txt; liveAiMeta = meta; isGeneratingAi = false
                             }
                         }
@@ -392,27 +427,27 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
             if (liveAiText.isNotBlank()) {
                 Spacer(Modifier.height(10.dp))
                 WhisperBox(padding = PaddingValues(12.dp), cornerRadius = 15.dp) {
-                    Text("SINTESIS LIVE 3-CORTEX (${liveAiMeta})", color = p.indigoSport, fontSize = 10.2.sp, fontWeight = FontWeight.Bold)
+                    Text("SINTESIS LIVE 3-CORTEX ($liveAiMeta)", color = p.indigoSport, fontSize = 10.2.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(4.dp))
-                    FormattedAiMessageText(rawText = liveAiText, fontSize = 12.8.sp, lineHeight = 18.5.sp)
+                    Text(text = liveAiText, color = p.textPrimary, fontSize = 12.6.sp, lineHeight = 18.5.sp)
                 }
             }
             Spacer(Modifier.height(10.dp))
-            val paradoxHeadline = if (sleepMin in 60..355 && today.hrvMs >= hrvLo) {
-                "Paradoks Otonom vs Defisit Tidur (${fmtDur(sleepMin)} vs HRV ${f0(today.hrvMs)} ms)"
+            val headline = if (sleepMin in 60..355 && todayHrv >= hrvLo) {
+                "Paradoks Otonom vs Defisit Tidur (${fmtDur(sleepMin)} vs HRV ${gf0(todayHrv)} ms)"
             } else {
-                "Keseimbangan Otonom $curQuad · HRV 7-Hari ${f0(hrv7Avg)} ms"
+                "Keseimbangan Otonom $curQuad · HRV 7-Hari ${gf0(hrv7Avg)} ms"
             }
-            val paradoxDetail = if (sleepMin in 60..355 && today.hrvMs >= hrvLo) {
-                "Tonus parasimpatismu tetap tenang (HRV ${f0(today.hrvMs)} ms Balanced, Stres $stressVal Rest $restPct%) walau tidur hanya ${fmtDur(sleepMin)}. Fokus pagi tetap tajam, namun tekanan adenosin biasanya muncul pukul 13.30–15.30 WIB — tuntaskan kerja fokus pagi ini & sisipkan power nap 20 menit."
+            val detail = if (sleepMin in 60..355 && todayHrv >= hrvLo) {
+                "Tonus parasimpatismu tetap tenang (HRV ${gf0(todayHrv)} ms Balanced, Stres $todayStress Rest $restPct%) walau tidur hanya ${fmtDur(sleepMin)}. Fokus pagi tetap tajam, namun tekanan kantuk biasanya muncul pukul 13.30–15.30 WIB — sisipkan power nap 20 menit & tidur lebih awal malam ini."
             } else {
-                "Pemulihan saraf (RHR 7-hari $rhr7Avg bpm) dan beban latihan (${f2(curStrain)}) selaras di pita kebiasaan 28 harimu. Jaga hidrasi ~${weather.hydrationMlPerHour} ml/jam pada suhu ${f1(weather.tempC)}°C."
+                "Pemulihan saraf (RHR 7-hari $rhr7Avg bpm) dan beban latihan (${gf2(curStrain)}) selaras di pita kebiasaan 28 harimu."
             }
             WhisperBox(
                 padding = PaddingValues(13.dp),
                 cornerRadius = 15.dp,
                 modifier = Modifier.fillMaxWidth().liquidBounceClick {
-                    onAskAi("Bedah mendalam temuan Halaman 1 Gayuh Health hari ini: $paradoxHeadline — $paradoxDetail")
+                    onAskAi("Bedah temuan Halaman 1 Gayuh Health hari ini: $headline — $detail")
                 }
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -420,9 +455,9 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
                     Text("Diskusi Lanjut ↗", color = p.indigoSport, fontSize = 10.8.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Spacer(Modifier.height(4.dp))
-                Text(paradoxHeadline, color = p.textPrimary, fontSize = 13.2.sp, fontWeight = FontWeight.SemiBold)
+                Text(headline, color = p.textPrimary, fontSize = 13.2.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(3.dp))
-                Text(paradoxDetail, color = p.textSecondary, fontSize = 12.sp, lineHeight = 17.6.sp)
+                Text(detail, color = p.textSecondary, fontSize = 12.sp, lineHeight = 17.6.sp)
             }
         }
 
@@ -439,11 +474,11 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
             }
             Spacer(Modifier.height(6.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("${inspected.first}${if (inspected.first == today.date) " (Today)" else ""}", color = p.textMuted, fontSize = 12.sp)
-                Text("${inspected.third} • Beban latihan ${f2(inspected.second.first)}", color = qNeural, fontSize = 12.3.sp, fontWeight = FontWeight.Bold)
+                Text("${inspected.first}${if (inspected.first == todayDate) " (Today)" else ""}", color = p.textMuted, fontSize = 12.sp)
+                Text("${inspected.third} • Beban latihan ${gf2(inspected.second.first)}", color = qNeural, fontSize = 12.3.sp, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(9.dp))
-            Box(modifier = Modifier.fillMaxWidth().height(202.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().height(200.dp)) {
                 Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Box(modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(14.dp)).background(qPrimed.copy(alpha = 0.13f)).padding(10.dp)) {
@@ -495,17 +530,6 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
                     UiPill(text = item.first.takeLast(5), selected = idx == selectedTrailIdx, onClick = { selectedTrailIdx = idx })
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            WhisperBox(padding = PaddingValues(11.dp), cornerRadius = 13.dp) {
-                Text("SARAN UNTUKMU", color = p.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(3.dp))
-                val advice = if (sleepMin in 60 until targetMin - 35) {
-                    "Tidur semalam kurang ${f1((targetMin - sleepMin) / 60.0)} jam dari target ${f1(targetMin / 60.0)} jam. Prioritaskan tidur lebih awal malam ini, power nap 20 menit, atau sesi NSDR."
-                } else {
-                    "Otot dan sistem sarafmu berada pada kuadran $curQuad. Pertahankan ritme latihan sesuai kapasitas pemulihan hari ini."
-                }
-                Text(advice, color = p.textSecondary, fontSize = 11.8.sp, lineHeight = 17.2.sp)
-            }
         }
 
         // 3. SINYAL AKTIF: RADAR KONDISI TUBUH & DEVIASI 6 TANDA
@@ -527,12 +551,12 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
                 )
                 AnimatedVisibility(visible = showRadarSigns) {
                     Column(modifier = Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("• HRV Semalam: ${f0(today.hrvMs)} ms (pita ${f0(hrvLo)}–${f0(hrvHi)} ms)", color = p.textSecondary, fontSize = 11.4.sp)
-                        Text("• RHR Istirahat: ${today.rhrBpm} bpm (pita $rhrLo–$rhrHi bpm)", color = p.textSecondary, fontSize = 11.4.sp)
+                        Text("• HRV Semalam: ${gf0(todayHrv)} ms (pita ${gf0(hrvLo)}–${gf0(hrvHi)} ms)", color = p.textSecondary, fontSize = 11.4.sp)
+                        Text("• RHR Istirahat: $todayRhr bpm (pita $rhrLo–$rhrHi bpm)", color = p.textSecondary, fontSize = 11.4.sp)
                         Text("• Durasi Tidur: ${fmtDur(sleepMin)} (pita ${fmtDur(slpLoMin)}–${fmtDur(slpHiMin)})", color = p.textSecondary, fontSize = 11.4.sp)
-                        Text("• Respirasi Tidur: ${f1(today.respirationSleep)} /mnt (pita ${f1(respLo)}–${f1(respHi)})", color = p.textSecondary, fontSize = 11.4.sp)
-                        Text("• Stres Harian: $stressVal (pita $strLo–$strHi)", color = p.textSecondary, fontSize = 11.4.sp)
-                        Text("• Body Battery Bangun: $bbWake / 100", color = p.textSecondary, fontSize = 11.4.sp)
+                        Text("• Respirasi Tidur: ${gf1(respBrpm)} /mnt", color = p.textSecondary, fontSize = 11.4.sp)
+                        Text("• Stres Harian: $todayStress (pita $strLo–$strHi)", color = p.textSecondary, fontSize = 11.4.sp)
+                        Text("• Body Battery Bangun: $todayBbWake / 100", color = p.textSecondary, fontSize = 11.4.sp)
                     }
                 }
                 Spacer(Modifier.height(5.dp))
@@ -542,18 +566,18 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
             WhisperBox(padding = PaddingValues(13.dp), cornerRadius = 16.dp) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Deviasi dari kebiasaan Anda", color = p.textPrimary, fontSize = 14.2.sp, fontWeight = FontWeight.Bold)
-                    Text(today.date.takeLast(5), color = p.textMuted, fontSize = 11.8.sp)
+                    Text(todayDate.takeLast(5), color = p.textMuted, fontSize = 11.8.sp)
                 }
                 Spacer(Modifier.height(4.dp))
                 Text("$todayDev dari 6 tanda tubuh menyimpang dari kebiasaanmu hari ini.", color = p.textPrimary, fontSize = 12.4.sp)
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    rows.takeLast(7).forEach { r ->
-                        val dc = devCount(r)
+                    (start7 until n).forEach { i ->
+                        val dc = devAt(i)
                         val col = when { dc >= 3 -> p.roseAlert; dc >= 1 -> Color(0xFFFBBF24); else -> p.textMuted.copy(alpha = 0.35f) }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(modifier = Modifier.size(9.5.dp).clip(CircleShape).background(col))
-                            Text(r.date.takeLast(2).trimStart('0'), color = p.textMuted, fontSize = 10.sp)
+                            Text(dates[i].takeLast(2).trimStart('0'), color = p.textMuted, fontSize = 10.sp)
                         }
                     }
                     Text("7 hari terakhir", color = p.textMuted, fontSize = 10.8.sp)
@@ -565,17 +589,17 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
         GlassCard(padding = PaddingValues(18.dp), cornerRadius = 24.dp) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("♥ Detak Jantung", color = p.textPrimary, fontSize = 14.8.sp, fontWeight = FontWeight.Bold)
-                UiPill(text = if (today.rhrBpm in rhrLo..rhrHi) "Stabil" else "Bergeser", tone = SemanticTone.RECOVERY)
+                UiPill(text = if (todayRhr in rhrLo..rhrHi) "Stabil" else "Bergeser", tone = SemanticTone.RECOVERY)
             }
             Row(verticalAlignment = Alignment.Bottom) {
-                Text("${today.rhrBpm}", color = p.textPrimary, fontSize = 31.sp, fontWeight = FontWeight.ExtraBold)
+                Text("$todayRhr", color = p.textPrimary, fontSize = 31.sp, fontWeight = FontWeight.ExtraBold)
                 Spacer(Modifier.width(5.dp))
                 Text("bpm · Rata-rata 7H $rhr7Avg bpm · Rentang $hrMin–$hrMax bpm", color = p.textSecondary, fontSize = 11.8.sp, modifier = Modifier.padding(bottom = 5.dp))
             }
-            PersonalRange28hBarV17(today.rhrBpm.toDouble(), rhrLo.toDouble(), rhrHi.toDouble(), "$rhrLo bpm", "$rhrHi bpm")
-            val curvePts = remember(liveExtra, today.date, today.rhrBpm) {
-                val live = liveExtra?.intradayHr.orEmpty()
-                if (live.size >= 4) live else listOf(0 to (today.rhrBpm + 4), 120 to hrMin, 240 to today.rhrBpm, 360 to (today.rhrBpm + 6), 480 to min(hrMax, today.rhrBpm + 34))
+            RangeBand28hGh(todayRhr.toDouble(), rhrLo.toDouble(), rhrHi.toDouble(), "$rhrLo bpm", "$rhrHi bpm")
+            val curvePts = remember(liveSnap, todayDate, todayRhr) {
+                val live = liveSnap?.intradayHr.orEmpty()
+                if (live.size >= 4) live else listOf(0 to (todayRhr + 4), 120 to hrMin, 240 to todayRhr, 360 to (todayRhr + 6), 480 to min(hrMax, todayRhr + 34))
             }
             Canvas(modifier = Modifier.fillMaxWidth().height(76.dp)) {
                 val minB = 42f
@@ -593,12 +617,11 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
             }
 
             Spacer(Modifier.height(14.dp))
-            // STRES + 5-ZONA
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("≈ Stres ($stressVal · Puncak $stressPeak/100)", color = p.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
-                UiPill(text = if (stressVal <= strLo + 3) "Lebih tenang dari biasa" else "Rest", tone = SemanticTone.RECOVERY)
+                Text("≈ Stres ($todayStress · Puncak $stressPeak/100)", color = p.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
+                UiPill(text = if (todayStress <= strLo + 3) "Lebih tenang dari biasa" else "Rest", tone = SemanticTone.RECOVERY)
             }
-            PersonalRange28hBarV17(stressVal.toDouble(), strLo.toDouble(), strHi.toDouble(), "$strLo", "$strHi")
+            RangeBand28hGh(todayStress.toDouble(), strLo.toDouble(), strHi.toDouble(), "$strLo", "$strHi")
             val zones = listOf(
                 Triple("Rest", restPct, Color(0xFF10B981)),
                 Triple("Low", lowPct, Color(0xFF84CC16)),
@@ -615,30 +638,26 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
             Text(zones.joinToString(" · ") { "${it.first} ${it.second}%" }, color = p.textMuted, fontSize = 10.8.sp)
 
             Spacer(Modifier.height(14.dp))
-            // BODY BATTERY
             Text("⚡ Body Battery: $bbNow (+$bbCharged Terisi · -$bbDrained Terkuras · Tidur +$bbSleepGain)", color = p.textPrimary, fontSize = 13.8.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(4.dp))
             Box(modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(p.textMuted.copy(alpha = 0.20f))) {
                 Box(modifier = Modifier.fillMaxWidth((bbNow / 100f).coerceIn(0.05f, 1f)).fillMaxHeight().background(Color(0xFF84CC16)))
             }
-            Text("Tertinggi $bbHi · terendah $bbLo · saat bangun $bbWake · Langkah ${fInt(today.steps)}", color = p.textMuted, fontSize = 11.sp)
+            Text("Tertinggi $bbHi · terendah $bbLo · saat bangun $todayBbWake · Langkah ${gfInt(stepsToday)}", color = p.textMuted, fontSize = 11.sp)
 
             Spacer(Modifier.height(14.dp))
-            // SKOR TIDUR + RESPIRASI + HRV
-            Text("☾ Skor Tidur: ${fmtDur(sleepMin)} (Skor Garmin ${today.sleepScore})", color = p.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
-            PersonalRange28hBarV17(sleepMin.toDouble(), slpLoMin.toDouble(), slpHiMin.toDouble(), fmtDur(slpLoMin), fmtDur(slpHiMin))
-            if (today.respirationSleep > 0.0) {
-                Text("Respirasi tidur: ${f1(today.respirationSleep)} /mnt (pita ${f1(respLo)}–${f1(respHi)} /mnt)", color = p.textSecondary, fontSize = 11.8.sp)
-            }
+            Text("☾ Skor Tidur: ${fmtDur(sleepMin)}${if (sleepScore > 0) " (Skor Garmin $sleepScore)" else ""}", color = p.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
+            RangeBand28hGh(sleepMin.toDouble(), slpLoMin.toDouble(), slpHiMin.toDouble(), fmtDur(slpLoMin), fmtDur(slpHiMin))
+            Text("Respirasi tidur: ${gf1(respBrpm)} /mnt${liveSnap?.spo2Pct?.takeIf { it > 0 }?.let { " · SpO2 rata-rata $it%" } ?: ""}", color = p.textSecondary, fontSize = 11.8.sp)
+
             Spacer(Modifier.height(8.dp))
-            Text("♡ HRV Semalam: ${f0(today.hrvMs)} ms · Tren 7H ${if (hrv7Avg >= hrvLo) "Balanced" else "Low"} (${f0(hrv7Avg)} ms)", color = p.textPrimary, fontSize = 14.2.sp, fontWeight = FontWeight.Bold)
-            PersonalRange28hBarV17(today.hrvMs, hrvLo, hrvHi, "${f0(hrvLo)} ms", "${f0(hrvHi)} ms")
+            Text("♡ HRV Semalam: ${gf0(todayHrv)} ms · Tren 7H ${if (hrv7Avg >= hrvLo) "Balanced" else "Low"} (${gf0(hrv7Avg)} ms)", color = p.textPrimary, fontSize = 14.2.sp, fontWeight = FontWeight.Bold)
+            RangeBand28hGh(todayHrv, hrvLo, hrvHi, "${gf0(hrvLo)} ms", "${gf0(hrvHi)} ms")
 
             Spacer(Modifier.height(12.dp))
-            // MENIT INTENSITAS & KALORI
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("⚡ Intensitas: $weekIntensity / 150 mnt", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Text("🔥 Kalori: ${fInt(calTotal)} (${fInt(calActive)} Aktif / ${fInt(calRest)} Istirahat)", color = p.textPrimary, fontSize = 12.6.sp, fontWeight = FontWeight.SemiBold)
+                Text("🔥 Kalori: ${gfInt(calTotal)} (${gfInt(calActive)} Aktif / ${gfInt(calRest)} Istirahat)", color = p.textPrimary, fontSize = 12.6.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }

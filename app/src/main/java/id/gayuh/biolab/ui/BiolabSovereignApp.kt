@@ -280,13 +280,21 @@ fun BiolabSovereignApp(
 
                                 item(key = "v17_home_wawasan_and_parity") {
                                     GayuhHealthV17HomeWawasanAndParitySection(
-                                        rows = state.dailyRows,
-                                        advPhys = state.advancedPhysiology,
-                                        sports = state.sportSessions,
-                                        weather = state.weather,
-                                        lastCheckedWib = state.syncProgress.lastCheckedWib,
-                                        vault = viewModel.vault,
-                                        onAskAi = { q -> viewModel.submitChatQuestion(q, source = "text") }
+                                        dates = state.dailyRows.map { it.date },
+                                        hrvSeries = state.dailyRows.map { it.hrvMs },
+                                        rhrSeries = state.dailyRows.map { it.rhrBpm },
+                                        sleepHoursSeries = state.dailyRows.map { it.sleepHours },
+                                        stressSeries = state.dailyRows.map { it.stressAvg },
+                                        bbWakeSeries = state.dailyRows.map { it.bodyBatteryWake },
+                                        trimpSeries = state.dailyRows.map { it.trimp },
+                                        stepsToday = (state.dailyRows.lastOrNull()?.steps ?: 0),
+                                        nexusBaseUrl = viewModel.vault.nexusBaseUrl,
+                                        biolabWebUrl = viewModel.vault.biolabWebUrl,
+                                        biolabSyncToken = viewModel.vault.biolabSyncToken,
+                                        hmacSecret = viewModel.vault.deviceHmacSecret,
+                                        onAskAi = { q -> viewModel.submitChatQuestion(q) }
+                                    )
+                                }
                                     )
                                 }
 
