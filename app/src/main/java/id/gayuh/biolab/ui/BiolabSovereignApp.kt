@@ -73,6 +73,7 @@ import id.gayuh.biolab.data.AiTextCleaner
 import id.gayuh.biolab.data.ChatTurnUiModel
 import id.gayuh.biolab.data.DataOriginMode
 import id.gayuh.biolab.data.Fmt
+import id.gayuh.biolab.data.LabMcuExtractedDraft
 import id.gayuh.biolab.data.LiveAnsweringLlmState
 import id.gayuh.biolab.data.MainSegment
 import id.gayuh.biolab.data.NativeAppMode
@@ -84,11 +85,11 @@ import id.gayuh.biolab.data.SyncProgressState
 import id.gayuh.biolab.network.WssConnectionState
 import id.gayuh.biolab.ui.components.AerobicPmcAndLoadCard
 import id.gayuh.biolab.ui.components.AnimatedWeatherSystemCard
-import id.gayuh.biolab.ui.components.GayuhHealthV17HomeWawasanAndParitySection
 import id.gayuh.biolab.ui.components.AutonomicAndSleepArchitectureCard
 import id.gayuh.biolab.ui.components.BaselinePositionTile
 import id.gayuh.biolab.ui.components.ChatVisualBlockCard
 import id.gayuh.biolab.ui.components.FormattedAiMessageText
+import id.gayuh.biolab.ui.components.GayuhHealthV17HomeWawasanAndParitySection
 import id.gayuh.biolab.ui.components.GpsRouteVectorCard
 import id.gayuh.biolab.ui.components.LiquidBrandEmblem
 import id.gayuh.biolab.ui.components.MonitoringDashboardTab
@@ -109,15 +110,18 @@ import id.gayuh.biolab.ui.theme.toneColor
 import id.gayuh.biolab.voice.TtsSpeakerOption
 import id.gayuh.biolab.voice.VoiceOrbMode
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 private val QUICK_MODELS = listOf(
+    "auto" to "Otomatis · 3-Cortex",
     "claude-haiku-5-5" to "Claude Haiku 5.5",
     "gpt-6-luna" to "GPT-6 Luna",
     "gemini-3.5-flash-lite" to "Gemini 3.5 Lite",
     "claude-sonnet-5-5" to "Claude Sonnet 5.5",
-    "gpt-6.2-sol" to "GPT-6.2 Sol"
+    "gpt-6.2-sol" to "GPT-6.2 Sol",
+    "council" to "Sidang 3-Cortex"
 )
 
 @Composable
@@ -136,10 +140,13 @@ fun BiolabSovereignApp(
     val livePartial by viewModel.voiceController.livePartialTranscript.collectAsState()
     val teleprompter by viewModel.voiceController.spokenTeleprompterSentence.collectAsState()
     val ttsMuted by viewModel.voiceController.ttsMuted.collectAsState()
+    val handsFreeAuto by viewModel.voiceController.handsFreeAutoListen.collectAsState()
     val speakers by viewModel.voiceController.availableSpeakers.collectAsState()
     val selectedSpeakerId by viewModel.voiceController.selectedSpeakerId.collectAsState()
     val speechRate by viewModel.voiceController.speechRate.collectAsState()
     val speechPitch by viewModel.voiceController.speechPitch.collectAsState()
+
+    var isChartScrubbing by remember { mutableStateOf(false) }
 
     val isCircadian = state.nativeMode == NativeAppMode.NIGHT_CIRCADIAN
     val navSegments = remember {
@@ -156,7 +163,6 @@ fun BiolabSovereignApp(
     val pagerState = rememberPagerState(initialPage = activeIdx, pageCount = { navSegments.size })
     val scope = rememberCoroutineScope()
 
-    // Bidirectional sync between HorizontalPager swipe gesture & ViewModel segment state
     LaunchedEffect(pagerState.settledPage) {
         val targetSeg = navSegments.getOrElse(pagerState.settledPage) { MainSegment.HARI_INI }
         if (state.activeSegment != targetSeg) {
@@ -178,7 +184,6 @@ fun BiolabSovereignApp(
                 .background(p.bgPrimary)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // PINNED SAFE-AREA TOP HEADER + 4-TAB BAR (Prevents ANY scrolled text from overlapping Android status bar clock/icons!)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -205,9 +210,10 @@ fun BiolabSovereignApp(
                     Spacer(Modifier.height(6.dp))
                 }
 
-                // FULL-SCREEN HORIZONTAL SWIPE PAGER (Hari Ini <-> Tren <-> Jurnal <-> Monitor)
+                // GH-BUG-06 FIX: Disable HorizontalPager tab swipe while user drags/scrubs charts or HR matrix!
                 HorizontalPager(
                     state = pagerState,
+                    userScrollEnabled = !isChartScrubbing,
                     beyondViewportPageCount = 1,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -232,6 +238,11 @@ fun BiolabSovereignApp(
                                             onFiveTapSupernovaVault = onAuthenticateBiometricVault
                                         )
                                         val today = state.dailyRows.lastOrNull()
+                                        val heroScore = state.webExtra.serverOverrides.readinessScore
+                                            ?: today?.readiness ?: 0
+                                        val heroZone = state.webExtra.serverOverrides.readinessZone
+                                        val heroReason = state.webExtra.serverOverrides.readinessReason
+
                                         Text(
                                             text = "Halo Gayuh!",
                                             color = p.textPrimary,
@@ -241,18 +252,30 @@ fun BiolabSovereignApp(
                                             textAlign = TextAlign.Center
                                         )
                                         Spacer(Modifier.height(2.dp))
-                                        if (today != null && today.readiness > 0) {
-                                            val readinessWord = when {
-                                                today.readiness >= 84 -> "Prima"
-                                                today.readiness >= 72 -> "Siap"
-                                                else -> "Pulih"
+                                        if (today != null && heroScore > 0) {
+                                            val readinessLabel = when {
+                                                !heroZone.isNullOrBlank() -> "Zona $heroZone"
+                                                heroScore >= 80 -> "Hijau · Prima"
+                                                heroScore >= 55 -> "Kuning · Moderat"
+                                                else -> "Kuning · Pulih"
                                             }
                                             Text(
-                                                text = "Kesiapan ${today.readiness} · $readinessWord",
-                                                color = p.textPrimary.copy(alpha = 0.88f),
-                                                fontSize = 22.sp,
+                                                text = "Kesiapan $heroScore · $readinessLabel",
+                                                color = p.textPrimary.copy(alpha = 0.90f),
+                                                fontSize = 21.sp,
+                                                fontWeight = FontWeight.Medium,
                                                 textAlign = TextAlign.Center
                                             )
+                                            if (!heroReason.isNullOrBlank()) {
+                                                Spacer(Modifier.height(3.dp))
+                                                Text(
+                                                    text = heroReason,
+                                                    color = p.textSecondary,
+                                                    fontSize = 12.2.sp,
+                                                    textAlign = TextAlign.Center,
+                                                    modifier = Modifier.padding(horizontal = 16.dp)
+                                                )
+                                            }
                                         } else {
                                             Text(
                                                 text = "Menunggu Sinkronisasi Garmin",
@@ -280,7 +303,7 @@ fun BiolabSovereignApp(
                                     )
                                 }
 
-                                item(key = "v17_home_wawasan_and_parity") {
+                                item(key = "v18_home_wawasan_and_parity") {
                                     GayuhHealthV17HomeWawasanAndParitySection(
                                         dates = state.dailyRows.map { it.date },
                                         hrvSeries = state.dailyRows.map { it.hrvMs },
@@ -289,11 +312,14 @@ fun BiolabSovereignApp(
                                         stressSeries = state.dailyRows.map { it.stressAvg },
                                         bbWakeSeries = state.dailyRows.map { it.bodyBatteryWake },
                                         trimpSeries = state.dailyRows.map { it.trimp },
-                                        stepsToday = (state.dailyRows.lastOrNull()?.steps ?: 0),
+                                        stepsToday = state.webExtra.stepsAmbient.stepsToday.takeIf { it > 0 }
+                                            ?: (state.dailyRows.lastOrNull()?.steps ?: 0),
                                         nexusBaseUrl = viewModel.vault.nexusBaseUrl,
                                         biolabWebUrl = viewModel.vault.biolabWebUrl,
                                         biolabSyncToken = viewModel.vault.biolabSyncToken,
                                         hmacSecret = viewModel.vault.deviceHmacSecret,
+                                        morningPerceptionFeedback = state.morningPerceptionFeedback,
+                                        onSubmitMorningPerception = { score -> viewModel.submitMorningPerception(score) },
                                         onAskAi = { q -> viewModel.submitChatQuestion(q, source = "text") }
                                     )
                                 }
@@ -305,20 +331,25 @@ fun BiolabSovereignApp(
                                     item(key = "autonomic_sleep_card") {
                                         AutonomicAndSleepArchitectureCard(
                                             adv = state.advancedPhysiology,
-                                            sleepDebtHours = state.scientificRadar?.f03ExponentialSleepDebtHours ?: 0.0,
+                                            sleepDebtHours = state.webExtra.serverOverrides.sleepDebtHours
+                                                ?: state.scientificRadar?.f03ExponentialSleepDebtHours ?: 0.0,
                                             sriScore = state.webExtra.sri14Days
                                         )
                                     }
                                     item(key = "aerobic_pmc_card") {
                                         AerobicPmcAndLoadCard(
                                             adv = state.advancedPhysiology,
-                                            acwrUncoupled = state.scientificRadar?.f06UncoupledAcwr ?: 1.0
+                                            acwrUncoupled = state.webExtra.serverOverrides.acwr
+                                                ?: state.scientificRadar?.f06UncoupledAcwr ?: 1.0
                                         )
                                     }
                                 }
 
                                 item(key = "hr_matrix_card") {
-                                    WebParityHeartRateMatrixCard(matrix = state.webExtra.heartRateMatrix)
+                                    WebParityHeartRateMatrixCard(
+                                        matrix = state.webExtra.heartRateMatrix,
+                                        onScrubActiveChanged = { scrubbing -> isChartScrubbing = scrubbing }
+                                    )
                                 }
 
                                 item(key = "sim_and_pdf_drawers") {
@@ -343,7 +374,8 @@ fun BiolabSovereignApp(
                                     TrendsInteractiveSection(
                                         state = state,
                                         onSelectRange = { viewModel.setTrendRange(it) },
-                                        onSelectMetric = { viewModel.setSelectedTrendMetric(it) }
+                                        onSelectMetric = { viewModel.setSelectedTrendMetric(it) },
+                                        onScrubActiveChanged = { scrubbing -> isChartScrubbing = scrubbing }
                                     )
                                 }
                                 item(key = "trend_plan_sec") {
@@ -384,7 +416,22 @@ fun BiolabSovereignApp(
                                         onAddLab = { param, v, ref ->
                                             viewModel.addLabMarkerEntry(param, v, ref)
                                         },
-                                        onDeleteLab = { id -> viewModel.deleteLabEntry(id) }
+                                        onDeleteLab = { id -> viewModel.deleteLabEntry(id) },
+                                        onExtractLabFromText = { raw -> viewModel.requestManualAiLabExtractFromText(raw) },
+                                        onUpdateDraft = { id, prm, vl, rf -> viewModel.updateLabDraftItem(id, prm, vl, rf) },
+                                        onConfirmDraft = { draft -> viewModel.confirmAndSaveLabDraftItem(draft) },
+                                        onDismissDraft = { id -> viewModel.dismissLabDraftItem(id) }
+                                    )
+                                }
+                                item(key = "global_vector_memory_vault_sec") {
+                                    GlobalVectorMemoryVaultSection(
+                                        state = state,
+                                        onRefreshVault = { viewModel.refreshGlobalVault() },
+                                        onAddPinnedFact = { scopeKey, stmt -> viewModel.addGlobalMemoryFact(scopeKey, stmt, true) },
+                                        onTogglePinHabit = { id, pin -> viewModel.togglePinGlobalMemory(id, pin) },
+                                        onArchiveHabit = { id -> viewModel.deleteGlobalMemoryHabit(id) },
+                                        onArchiveVector = { id -> viewModel.deleteGlobalMemoryVector(id) },
+                                        onConsolidateVault = { viewModel.consolidateGlobalMemory() }
                                     )
                                 }
                             }
@@ -413,6 +460,9 @@ fun BiolabSovereignApp(
                                         },
                                         onOpenApiKeyVault = {
                                             viewModel.setVaultDialogVisible(true, initialTab = 1)
+                                        },
+                                        onOpenGlobalMemoryExplorer = {
+                                            viewModel.openGlobalMemoryExplorer()
                                         }
                                     )
                                 }
@@ -422,7 +472,6 @@ fun BiolabSovereignApp(
                 }
             }
 
-            // FLOATING CHAT CAPSULE WITH LIVE ACTIVE LLM INDICATOR & 1-TAP MODEL SELECTOR
             if (!state.showVoiceSanctuary) {
                 CleanFloatingAskCapsule(
                     state = state,
@@ -444,7 +493,6 @@ fun BiolabSovereignApp(
                 )
             }
 
-            // FULL-SCREEN LIVE VOICE & CONVERSATION SANCTUARY WITH LIVE ACTIVE LLM DISPLAY
             AnimatedVisibility(
                 visible = state.showVoiceSanctuary,
                 enter = fadeIn() + slideInVertically(spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)) { it / 4 },
@@ -455,6 +503,7 @@ fun BiolabSovereignApp(
                     liveLlm = state.liveLlm,
                     preferredModelId = state.preferredModelId,
                     unhingedFreeMode = state.unhingedFreeAiMode,
+                    handsFreeAuto = handsFreeAuto,
                     voiceMode = voiceMode,
                     voiceAmplitude = voiceAmp,
                     partialTranscript = livePartial,
@@ -468,6 +517,7 @@ fun BiolabSovereignApp(
                     onBargeInInterrupt = { viewModel.voiceController.bargeInStop() },
                     onSendTypedInLive = { q -> viewModel.submitChatQuestion(q, source = "voice") },
                     onToggleMute = { viewModel.voiceController.toggleMuteTts() },
+                    onToggleHandsFree = { viewModel.voiceController.toggleHandsFreeAutoListen() },
                     onToggleUnhinged = { viewModel.toggleUnhingedFreeAiMode() },
                     onOpenTtsSpeakerSettings = { viewModel.setVaultDialogVisible(true, initialTab = 0) },
                     onOpenTokenSettings = { viewModel.setVaultDialogVisible(true, initialTab = 1) },
@@ -516,9 +566,6 @@ fun BiolabSovereignApp(
     }
 }
 
-/**
- * Live Active Answering LLM Indicator + Quick Model Switcher Pill Row
- */
 @Composable
 private fun LiveActiveLlmBannerAndPicker(
     liveLlm: LiveAnsweringLlmState,
@@ -779,7 +826,7 @@ private fun CoreBiometricGrid4(state: BiolabUiState) {
     val rhr = today.rhrBpm
     val bb = today.bodyBatteryWake
     val stress = today.stressAvg
-    val steps = today.steps
+    val steps = state.webExtra.stepsAmbient.stepsToday.takeIf { it > 0 } ?: today.steps
     val goal = max(1, state.webExtra.stepsAmbient.stepGoal)
     val stepPct = ((steps * 100.0) / goal).roundToInt()
 
@@ -812,7 +859,7 @@ private fun CoreBiometricGrid4(state: BiolabUiState) {
                 title = "Body Battery",
                 valueText = if (bb > 0) "$bb / 100" else "—",
                 badgeText = if (stress > 0) "Stres $stress" else "Tercatat",
-                baselineLabel = if (today.offWristSleep) "Semalam lepas jam" else "Posisi pemulihan harian",
+                baselineLabel = if (today.offWristSleep) "Semalam lepas jam" else "Posisi saat bangun pagi",
                 markerFraction = (bb / 100f),
                 tone = SemanticTone.SLEEP,
                 modifier = Modifier.weight(1f)
@@ -845,6 +892,14 @@ private fun CleanFloatingAskCapsule(
 ) {
     val p = LocalLiquidPalette.current
     var inputQuery by remember { mutableStateOf("") }
+    val chatScrollState = rememberScrollState()
+
+    // GH-BUG-04 FIX: Smooth auto-scroll chat sheet during multi-turn streaming!
+    LaunchedEffect(state.chatTurns.size, state.chatTurns.lastOrNull()?.text?.length, state.showChatSheet) {
+        if (state.showChatSheet) {
+            chatScrollState.animateScrollTo(chatScrollState.maxValue)
+        }
+    }
 
     Box(
         modifier = modifier
@@ -884,9 +939,9 @@ private fun CleanFloatingAskCapsule(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (state.unhingedFreeAiMode) "Diskusi AI (Bebas Topik)" else "Diskusi AI (Fokus Data)",
+                            text = if (state.unhingedFreeAiMode) "Diskusi AI · Memori Global v1.5" else "Diskusi AI · Fokus Fisiologi",
                             color = p.textPrimary,
-                            fontSize = 13.8.sp,
+                            fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f)
                         )
@@ -914,11 +969,11 @@ private fun CleanFloatingAskCapsule(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 310.dp)
-                            .verticalScroll(rememberScrollState()),
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(chatScrollState),
                         verticalArrangement = Arrangement.spacedBy(9.dp)
                     ) {
-                        state.chatTurns.takeLast(12).forEach { turn ->
+                        state.chatTurns.takeLast(14).forEach { turn ->
                             ChatBubbleItem(
                                 turn = turn,
                                 onSendFollowUp = onSendQuestion,
@@ -1054,6 +1109,14 @@ private fun ChatBubbleItem(
                 fontSize = 13.6.sp,
                 lineHeight = 20.sp
             )
+            if (!turn.memoryBadge.isNullOrBlank()) {
+                Spacer(Modifier.height(7.dp))
+                UiPill(text = "🧠 ${turn.memoryBadge}", tone = SemanticTone.RECOVERY)
+            }
+            if (!turn.councilBadge.isNullOrBlank()) {
+                Spacer(Modifier.height(6.dp))
+                UiPill(text = turn.councilBadge, tone = SemanticTone.SPORT)
+            }
             if (turn.requiresVaultSetup) {
                 Spacer(Modifier.height(8.dp))
                 UiPill(text = "Buka Setelan Token & API Keys", selected = true, onClick = onOpenVaultSettings)
@@ -1083,6 +1146,7 @@ private fun FullScreenUnclippedLiveSanctuary(
     liveLlm: LiveAnsweringLlmState,
     preferredModelId: String,
     unhingedFreeMode: Boolean,
+    handsFreeAuto: Boolean,
     voiceMode: VoiceOrbMode,
     voiceAmplitude: Float,
     partialTranscript: String,
@@ -1096,6 +1160,7 @@ private fun FullScreenUnclippedLiveSanctuary(
     onBargeInInterrupt: () -> Unit,
     onSendTypedInLive: (String) -> Unit,
     onToggleMute: () -> Unit,
+    onToggleHandsFree: () -> Unit,
     onToggleUnhinged: () -> Unit,
     onOpenTtsSpeakerSettings: () -> Unit,
     onOpenTokenSettings: () -> Unit,
@@ -1123,14 +1188,18 @@ private fun FullScreenUnclippedLiveSanctuary(
         ) {
             UiPill(text = "Penutur · ${Fmt.dec2(speechRate.toDouble())}x", onClick = onOpenTtsSpeakerSettings)
             UiPill(
-                text = if (unhingedFreeMode) "Mode Bebas ✓" else "Fokus Data",
+                text = if (handsFreeAuto) "Hands-Free ✓" else "Manual Mic",
+                selected = handsFreeAuto,
+                onClick = onToggleHandsFree
+            )
+            UiPill(
+                text = if (unhingedFreeMode) "Bebas ✓" else "Fokus",
                 selected = unhingedFreeMode,
                 onClick = onToggleUnhinged
             )
             UiPill(text = "Tutup", onClick = onClose)
         }
 
-        // LIVE ANSWERING LLM STATUS + 1-TAP MODEL SWITCHER IN LIVE MODE
         Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
             LiveActiveLlmBannerAndPicker(
                 liveLlm = liveLlm,
@@ -1157,7 +1226,7 @@ private fun FullScreenUnclippedLiveSanctuary(
                 text = when (voiceMode) {
                     VoiceOrbMode.LISTENING -> "Mendengarkan... (ketuk tombol tengah untuk langsung kirim)"
                     VoiceOrbMode.THINKING -> "${liveLlm.friendlyName} sedang menyusun jawaban..."
-                    VoiceOrbMode.SPEAKING -> "${liveLlm.friendlyName} berbicara"
+                    VoiceOrbMode.SPEAKING -> "${liveLlm.friendlyName} berbicara${if (handsFreeAuto) " · otomatis lanjut dengar" else ""}"
                     VoiceOrbMode.IDLE -> "Siap ngobrol bersama ${liveLlm.friendlyName}"
                 },
                 color = p.indigoSport,
@@ -1190,7 +1259,6 @@ private fun FullScreenUnclippedLiveSanctuary(
                     Spacer(Modifier.height(10.dp))
                 }
 
-                // Frame-locked subtitle banner ONLY when TTS is actively speaking that exact sentence
                 if (voiceMode == VoiceOrbMode.SPEAKING && spokenTeleprompter.isNotBlank()) {
                     WhisperBox(
                         modifier = Modifier.fillMaxWidth(),
@@ -1206,7 +1274,6 @@ private fun FullScreenUnclippedLiveSanctuary(
                     Spacer(Modifier.height(8.dp))
                 }
 
-                // Clean Left-Aligned Formatted Full Answer Card (Zero raw `**`, zero `logger {...}`)
                 GlassCard(padding = PaddingValues(16.dp), cornerRadius = 22.dp) {
                     if (latestAssistant != null && latestAssistant.text.isNotBlank()) {
                         FormattedAiMessageText(
@@ -1214,6 +1281,10 @@ private fun FullScreenUnclippedLiveSanctuary(
                             fontSize = 14.8.sp,
                             lineHeight = 22.sp
                         )
+                        if (!latestAssistant.memoryBadge.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            UiPill(text = "🧠 ${latestAssistant.memoryBadge}", tone = SemanticTone.RECOVERY)
+                        }
                     } else if (voiceMode == VoiceOrbMode.THINKING || liveLlm.isGenerating) {
                         Text(
                             text = "Menghubungi ${liveLlm.friendlyName}...",
@@ -1222,7 +1293,7 @@ private fun FullScreenUnclippedLiveSanctuary(
                         )
                     } else {
                         Text(
-                            text = "Ketuk tombol gelombang suara di bawah atau ketik pesan untuk mulai mengobrol secara natural.",
+                            text = "Ketuk tombol gelombang suara di bawah atau ketik pesan untuk mengobrol dua arah secara natural.",
                             color = p.textSecondary,
                             fontSize = 14.2.sp,
                             lineHeight = 21.sp
@@ -1320,50 +1391,76 @@ private fun CleanProgressiveDrawers(
         if (state.dailyRows.isNotEmpty()) {
             LiquidSpringDrawer(
                 title = "Simulator Keputusan Besok",
-                subtitleBadge = "Proyeksi kesiapan, TSB & ACWR dari beban latihan hari ini",
+                subtitleBadge = "Matriks proyeksi kesiapan, TSB & ACWR dari beban latihan hari ini",
                 tone = SemanticTone.SPORT,
                 expanded = openSim,
                 onToggle = { openSim = !openSim }
             ) {
-                val todayReadiness = state.dailyRows.lastOrNull()?.readiness ?: 80
-                val (projScore, projTsb, projAcwr) = ScienceEngineF01ToF08.projectTomorrowReadiness(
-                    todayReadiness,
+                // GH-BUG-02 FIX: Prefer authoritative 3x3 deterministic BioLab server matrix (`simulatorKeputusan`)!
+                val serverLoadKey = when (state.simLoadChoice) {
+                    "rest" -> "istirahat"
+                    "hard" -> "berat"
+                    else -> "ringan"
+                }
+                val targetSleepHr = when (state.simSleepChoice) {
+                    "short" -> 6.0
+                    "long" -> 8.5
+                    else -> 7.5
+                }
+                val matchedServerCell = ex.serverOverrides.simulatorMatrix
+                    .filter { it.loadKey.equals(serverLoadKey, ignoreCase = true) }
+                    .minByOrNull { abs(it.sleepHours - targetSleepHr) }
+
+                val todayBaseScore = ex.serverOverrides.readinessScore ?: state.dailyRows.lastOrNull()?.readiness ?: 42
+                val (fallbackScore, fallbackTsb, fallbackAcwr) = ScienceEngineF01ToF08.projectTomorrowReadiness(
+                    todayBaseScore,
                     state.simLoadChoice,
                     state.simSleepChoice
                 )
 
+                val projScore = matchedServerCell?.readinessCapTomorrow ?: fallbackScore
+                val projZone = matchedServerCell?.zoneTomorrow
+                val projTsbText = matchedServerCell?.let {
+                    "${if (it.tsbTomorrow >= 0) "+" else ""}${Fmt.dec1(it.tsbTomorrow)}"
+                } ?: "${if (fallbackTsb >= 0) "+" else ""}$fallbackTsb"
+                val projAcwr = matchedServerCell?.acwrTomorrow ?: fallbackAcwr
+
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     UiPill("Rehat", selected = state.simLoadChoice == "rest", onClick = { onUpdateSim("rest", state.simSleepChoice) })
-                    UiPill("Moderat Z2", selected = state.simLoadChoice == "mod", onClick = { onUpdateSim("mod", state.simSleepChoice) })
+                    UiPill("Ringan Z2", selected = state.simLoadChoice == "mod", onClick = { onUpdateSim("mod", state.simSleepChoice) })
                     UiPill("Berat", selected = state.simLoadChoice == "hard", onClick = { onUpdateSim("hard", state.simSleepChoice) })
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    UiPill("Tidur 6,2j", selected = state.simSleepChoice == "short", onClick = { onUpdateSim(state.simLoadChoice, "short") })
+                    UiPill("Tidur 6,0j", selected = state.simSleepChoice == "short", onClick = { onUpdateSim(state.simLoadChoice, "short") })
                     UiPill("Tidur 7,5j", selected = state.simSleepChoice == "opt", onClick = { onUpdateSim(state.simLoadChoice, "opt") })
-                    UiPill("Tidur 8,3j", selected = state.simSleepChoice == "long", onClick = { onUpdateSim(state.simLoadChoice, "long") })
+                    UiPill("Tidur 8,5j", selected = state.simSleepChoice == "long", onClick = { onUpdateSim(state.simLoadChoice, "long") })
                 }
                 Spacer(Modifier.height(12.dp))
                 WhisperBox(modifier = Modifier.fillMaxWidth()) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column {
-                            Text("Kesiapan Besok", color = p.textMuted, fontSize = 10.5.sp)
-                            Text("$projScore", color = p.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                            Text("Batas Kesiapan Besok", color = p.textMuted, fontSize = 10.5.sp)
+                            Text(
+                                text = if (!projZone.isNullOrBlank()) "$projScore · $projZone" else "$projScore",
+                                color = p.textPrimary,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                         Column {
-                            Text("TSB", color = p.textMuted, fontSize = 10.5.sp)
-                            Text("${if (projTsb >= 0) "+" else ""}$projTsb", color = p.emeraldRecovery, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                            Text("TSB Besok", color = p.textMuted, fontSize = 10.5.sp)
+                            Text(projTsbText, color = p.emeraldRecovery, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         }
                         Column {
-                            Text("ACWR", color = p.textMuted, fontSize = 10.5.sp)
-                            Text(Fmt.dec2(projAcwr), color = p.indigoSport, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                            Text("ACWR EWMA", color = p.textMuted, fontSize = 10.5.sp)
+                            Text(Fmt.dec2(projAcwr), color = p.indigoSport, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
         }
 
-        // DIRECT IN-APP PDF DOWNLOADER (Never opens external BioLab Web browser!)
         val subPdf = buildString {
             if (ex.briefMalamTargetWib.isNotBlank()) append("Target tidur ${ex.briefMalamTargetWib} · ")
             append("Unduh PDF langsung ke folder Downloads")
@@ -1437,9 +1534,11 @@ private fun CleanProgressiveDrawers(
 private fun TrendsInteractiveSection(
     state: BiolabUiState,
     onSelectRange: (Int) -> Unit,
-    onSelectMetric: (String) -> Unit
+    onSelectMetric: (String) -> Unit,
+    onScrubActiveChanged: (Boolean) -> Unit
 ) {
-    val rows = state.dailyRows.takeLast(state.trendRangeDays)
+    // GH-BUG-06 FIX: Support full longitudinal history (`Semua` = 365+ days)!
+    val rows = if (state.trendRangeDays >= 300) state.dailyRows else state.dailyRows.takeLast(state.trendRangeDays)
     val b = state.baseline28
     val journalDates = state.journalEvents.map { it.date }.toSet()
 
@@ -1486,7 +1585,8 @@ private fun TrendsInteractiveSection(
             tone = tone,
             selectedRangeDays = state.trendRangeDays,
             onSelectRangeDays = onSelectRange,
-            journalDates = journalDates
+            journalDates = journalDates,
+            onScrubActiveChanged = onScrubActiveChanged
         )
     }
 }
@@ -1505,7 +1605,8 @@ private fun TrendsSleepAndAdaptivePlanSection(state: BiolabUiState) {
     val p = LocalLiquidPalette.current
     val r = state.scientificRadar
     val summary = state.webExtra.rencanaPekanIniSummary
-    if (r == null && summary.isBlank()) return
+    val debt = state.webExtra.serverOverrides.sleepDebtHours ?: r?.f03ExponentialSleepDebtHours
+    if (debt == null && summary.isBlank()) return
 
     GlassCard(padding = PaddingValues(18.dp)) {
         Row(
@@ -1514,8 +1615,8 @@ private fun TrendsSleepAndAdaptivePlanSection(state: BiolabUiState) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Keteraturan Tidur & Rencana Pekan", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            if (r != null) {
-                UiPill("Hutang ${Fmt.dec2(r.f03ExponentialSleepDebtHours)}j", tone = SemanticTone.SLEEP)
+            if (debt != null) {
+                UiPill("Defisit ${Fmt.dec1(debt)}j", tone = SemanticTone.SLEEP)
             }
         }
         if (summary.isNotBlank()) {
@@ -1532,6 +1633,17 @@ private fun SportsListSection(
     onOpenDetail: (SportSessionRecord) -> Unit
 ) {
     val p = LocalLiquidPalette.current
+    val sportCategories = remember {
+        listOf(
+            "semua" to "Semua",
+            "lari" to "Lari",
+            "trail" to "Trail",
+            "tenis" to "Tenis",
+            "bersepeda" to "Sepeda",
+            "renang" to "Renang",
+            "jalan" to "Jalan"
+        )
+    }
     val filtered = state.sportSessions.filter {
         state.sportCategoryFilter == "semua" || it.category == state.sportCategoryFilter
     }
@@ -1542,11 +1654,22 @@ private fun SportsListSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Sesi Olahraga", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                UiPill("Semua", selected = state.sportCategoryFilter == "semua", onClick = { onSelectFilter("semua") })
-                UiPill("Lari", selected = state.sportCategoryFilter == "lari", onClick = { onSelectFilter("lari") })
-                UiPill("Tenis", selected = state.sportCategoryFilter == "tenis", onClick = { onSelectFilter("tenis") })
+            Text("Sesi Olahraga (${filtered.size})", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            UiPill("${state.sportSessions.size} Sesi Garmin", tone = SemanticTone.SPORT)
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            sportCategories.forEach { (catKey, label) ->
+                UiPill(
+                    text = label,
+                    selected = state.sportCategoryFilter == catKey,
+                    onClick = { onSelectFilter(catKey) }
+                )
             }
         }
 
@@ -1627,12 +1750,6 @@ private fun MonthlyMediansAndAllTimeRecordsSection(state: BiolabUiState) {
     }
 }
 
-/**
- * 100% Honest Zero-Dummy Journal & N=1 Section:
- * - Shows ONLY real `n1Trial` from BioLab Cloud (`"Tidak ada uji mandiri yang sedang berjalan saat ini."` when none!).
- * - Shows honest passive screen-off telemetry (never fakes `"22:34 WIB"`!).
- * - Shows ONLY real `journalEvents` (`"Belum ada catatan linimasa jurnal."` when empty!).
- */
 @Composable
 private fun JournalAndN1Section(
     state: BiolabUiState,
@@ -1659,7 +1776,7 @@ private fun JournalAndN1Section(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                UiPill("Stop Kopi 14.00", onClick = { onQuickPreset("Kafein", "Stop kopi sebelum pukul 14.00 WIB", false) })
+                UiPill("Stop Kopi 16.45", onClick = { onQuickPreset("Kafein", "Stop kopi sebelum batas kafein harian", false) })
                 UiPill("Tenis Malam", onClick = { onQuickPreset("Tenis Malam", "Sesi tenis malam", false) })
                 UiPill("Kerja Fokus", onClick = { onQuickPreset("Fokus Berat", "Sesi kerja intensif", false) })
                 UiPill("Kurang Fit (Kecualikan)", onClick = { onQuickPreset("Kurang Fit", "Dikecualikan dari Baseline 28H", true) })
@@ -1764,22 +1881,156 @@ private fun JournalAndN1Section(
 }
 
 /**
- * 100% Honest Zero-Dummy Lab & MCU Panel:
- * - Empty until the user actually syncs real `healthRecords` from BioLab Cloud or manually adds a real MCU parameter!
+ * FITUR-04: Honest Zero-Dummy Lab & MCU Panel + Guardrail-Compliant AI Lab MCU Draft Extractor
+ * - Never auto-saves unconfirmed lab values! Every AI-extracted biomarker sits in an editable draft card
+ *   requiring an explicit user tap on `Konfirmasi Simpan` before writing to `healthRecords`.
  */
 @Composable
 private fun LabMcuSection(
     state: BiolabUiState,
     onAddLab: (String, String, String) -> Unit,
-    onDeleteLab: (Long) -> Unit
+    onDeleteLab: (Long) -> Unit,
+    onExtractLabFromText: (String) -> Unit,
+    onUpdateDraft: (String, String, String, String) -> Unit,
+    onConfirmDraft: (LabMcuExtractedDraft) -> Unit,
+    onDismissDraft: (String) -> Unit
 ) {
     val p = LocalLiquidPalette.current
     var paramInput by remember { mutableStateOf("") }
     var valInput by remember { mutableStateOf("") }
+    var rawPasteLabText by remember { mutableStateOf("") }
+    var showAiExtractorBox by rememberSaveable { mutableStateOf(false) }
+    val intake = state.sharedLabIntake
 
     GlassCard(padding = PaddingValues(18.dp)) {
-        Text("Panel Lab & MCU", color = p.textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Panel Lab & MCU", color = p.textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+            UiPill(
+                text = if (showAiExtractorBox) "Tutup Ekstraktor AI" else "Ekstrak Draf AI ✦",
+                selected = showAiExtractorBox || intake.drafts.isNotEmpty(),
+                onClick = { showAiExtractorBox = !showAiExtractorBox }
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Bagikan PDF/foto hasil Lab lewat Share Sheet Android ke Gayuh Health atau tempel teks hasil MCU untuk diekstrak menjadi draf yang wajib kamu konfirmasi sebelum disimpan.",
+            color = p.textMuted,
+            fontSize = 11.2.sp,
+            lineHeight = 16.sp
+        )
+
+        if (showAiExtractorBox || intake.isProcessing || intake.statusMessage.isNotBlank() || intake.drafts.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            WhisperBox(modifier = Modifier.fillMaxWidth()) {
+                if (intake.sourceFileName.isNotBlank()) {
+                    Text(
+                        text = "Sumber: ${intake.sourceFileName}${intake.r2Key?.let { " · R2 ✓" }.orEmpty()}",
+                        color = p.indigoSport,
+                        fontSize = 11.4.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                if (intake.statusMessage.isNotBlank()) {
+                    Text(
+                        text = intake.statusMessage,
+                        color = if (intake.isProcessing) p.amberContext else p.emeraldRecovery,
+                        fontSize = 11.6.sp,
+                        lineHeight = 16.5.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                if (showAiExtractorBox) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CleanInputBox(
+                            value = rawPasteLabText,
+                            placeholder = "Tempel baris teks hasil Lab MCU (mis. HbA1c 5.3% | LDL 108 mg/dL)...",
+                            onValueChange = { rawPasteLabText = it },
+                            modifier = Modifier.weight(1f)
+                        )
+                        UiPill(
+                            text = if (intake.isProcessing) "Proses..." else "Buat Draf",
+                            selected = rawPasteLabText.isNotBlank() && !intake.isProcessing,
+                            onClick = {
+                                if (rawPasteLabText.isNotBlank() && !intake.isProcessing) {
+                                    onExtractLabFromText(rawPasteLabText)
+                                    rawPasteLabText = ""
+                                }
+                            }
+                        )
+                    }
+                }
+
+                if (intake.drafts.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Tinjau & Edit Draf Biomarker (Belum Tersimpan ke Rekam Medis):",
+                        color = p.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    intake.drafts.forEach { d ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 5.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(p.surfaceElevated)
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                CleanInputBox(
+                                    value = d.parameter,
+                                    placeholder = "Parameter",
+                                    onValueChange = { onUpdateDraft(d.id, it, d.valueText, d.referenceRange) },
+                                    modifier = Modifier.weight(1.1f)
+                                )
+                                CleanInputBox(
+                                    value = d.valueText,
+                                    placeholder = "Nilai & satuan",
+                                    onValueChange = { onUpdateDraft(d.id, d.parameter, it, d.referenceRange) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CleanInputBox(
+                                    value = d.referenceRange,
+                                    placeholder = "Rujukan normal",
+                                    onValueChange = { onUpdateDraft(d.id, d.parameter, d.valueText, it) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                UiPill("Abaikan", onClick = { onDismissDraft(d.id) })
+                                Spacer(Modifier.width(4.dp))
+                                UiPill(
+                                    text = "Konfirmasi Simpan ✓",
+                                    tone = SemanticTone.RECOVERY,
+                                    selected = true,
+                                    onClick = { onConfirmDraft(d) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
 
         if (state.labMarkers.isEmpty()) {
             WhisperBox(modifier = Modifier.fillMaxWidth()) {
@@ -1831,6 +2082,197 @@ private fun LabMcuSection(
     }
 }
 
+/**
+ * FITUR-04: Sovereign Global Vector Memory Vault Explorer (`v1.5.0`)
+ * - Direct in-app CRUD parity with `Nexus Synapse v1.1.0` over `user_habits` (versioned + pinned) & `vault_items` (1024-d `bge-m3`).
+ */
+@Composable
+private fun GlobalVectorMemoryVaultSection(
+    state: BiolabUiState,
+    onRefreshVault: () -> Unit,
+    onAddPinnedFact: (String, String) -> Unit,
+    onTogglePinHabit: (String, Boolean) -> Unit,
+    onArchiveHabit: (String) -> Unit,
+    onArchiveVector: (String) -> Unit,
+    onConsolidateVault: () -> Unit
+) {
+    val p = LocalLiquidPalette.current
+    val gv = state.globalVault
+    var newFactText by remember { mutableStateOf("") }
+    var chosenScope by remember { mutableStateOf("BIOLAB") }
+    var showVectors by rememberSaveable { mutableStateOf(false) }
+
+    GlassCard(padding = PaddingValues(18.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Brankas Memori Vektor Global (v1.5.0)",
+                    color = p.textPrimary,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = gv.summaryLine,
+                    color = p.textMuted,
+                    fontSize = 11.2.sp,
+                    lineHeight = 15.5.sp
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            UiPill(
+                text = if (gv.isLoading) "Memuat..." else "Segarkan ↻",
+                selected = true,
+                onClick = { if (!gv.isLoading) onRefreshVault() }
+            )
+        }
+
+        if (gv.statusMessage.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            WhisperBox(modifier = Modifier.fillMaxWidth()) {
+                Text(gv.statusMessage, color = p.emeraldRecovery, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf("BIOLAB", "GLOBAL", "WORK").forEach { sc ->
+                UiPill(
+                    text = "Domain $sc",
+                    selected = chosenScope == sc,
+                    onClick = { chosenScope = sc }
+                )
+            }
+            UiPill(text = "Konsolidasi Duplikat", onClick = onConsolidateVault)
+            UiPill(
+                text = if (showVectors) "Sembunyikan Vektor" else "Vektor 1024-d (${gv.vectors.size})",
+                selected = showVectors,
+                onClick = { showVectors = !showVectors }
+            )
+        }
+
+        Spacer(Modifier.height(9.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CleanInputBox(
+                value = newFactText,
+                placeholder = "Sematkan fakta/jadwal permanen lintas aplikasi ($chosenScope)...",
+                onValueChange = { newFactText = it },
+                modifier = Modifier.weight(1f)
+            )
+            UiPill(
+                text = "Pin + Simpan",
+                selected = newFactText.isNotBlank(),
+                onClick = {
+                    if (newFactText.isNotBlank()) {
+                        onAddPinnedFact(chosenScope, newFactText)
+                        newFactText = ""
+                    }
+                }
+            )
+        }
+
+        if (gv.habits.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "Memori Kanon Ber-versi (${gv.habits.size}):",
+                color = p.textSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(6.dp))
+            gv.habits.take(16).forEach { h ->
+                WhisperBox(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 7.dp),
+                    padding = PaddingValues(11.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            UiPill(
+                                text = "${h.domainScope} · v${h.version}",
+                                tone = if (h.pinned) SemanticTone.RECOVERY else SemanticTone.SPORT
+                            )
+                            if (h.topicKey.isNotBlank()) {
+                                UiPill(text = h.topicKey, tone = SemanticTone.SLEEP)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            UiPill(
+                                text = if (h.pinned) "📌 Pinned" else "Pin",
+                                selected = h.pinned,
+                                onClick = { onTogglePinHabit(h.id, !h.pinned) }
+                            )
+                            UiPill(text = "Arsip", onClick = { onArchiveHabit(h.id) })
+                        }
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        text = h.cleanFact,
+                        color = p.textPrimary,
+                        fontSize = 12.4.sp,
+                        lineHeight = 17.5.sp
+                    )
+                }
+            }
+        }
+
+        if (showVectors && gv.vectors.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Indeks Semantik pgvector bge-m3 1024-d (${gv.vectors.size}):",
+                color = p.textSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(6.dp))
+            gv.vectors.take(12).forEach { v ->
+                WhisperBox(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 7.dp),
+                    padding = PaddingValues(11.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${v.category} · ${v.title}",
+                            color = p.indigoSport,
+                            fontSize = 11.4.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        UiPill(text = "Arsip", onClick = { onArchiveVector(v.id) })
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(v.summary, color = p.textPrimary, fontSize = 12.sp, lineHeight = 17.sp)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ActivityDetailSheetDialog(
     session: SportSessionRecord,
@@ -1864,18 +2306,39 @@ private fun ActivityDetailSheetDialog(
                 GpsRouteVectorCard(track = session.gpsTrackNormalized)
             }
 
+            if (session.insightExecution.isNotBlank()) {
+                GlassCard(padding = PaddingValues(16.dp)) {
+                    Text("Analisis Pasca-Olahraga BioLab", color = p.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(session.insightExecution, color = p.textSecondary, fontSize = 12.6.sp, lineHeight = 18.5.sp)
+                }
+            }
+
             GlassCard(padding = PaddingValues(16.dp)) {
                 Text("Metrik Lengkap Forerunner 965", color = p.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
                 Text("Durasi: ${Fmt.dec1(session.durationMinutes)} mnt · TRIMP ${Fmt.dec0(session.trimp)}", color = p.textSecondary, fontSize = 12.5.sp)
                 if (session.distanceKm != null) {
-                    Text("Jarak & Pace: ${Fmt.dec2(session.distanceKm)} km · ${session.pacePerKm}", color = p.textSecondary, fontSize = 12.5.sp)
+                    Text("Jarak & Pace: ${Fmt.dec2(session.distanceKm)} km · ${session.pacePerKm ?: "—"}", color = p.textSecondary, fontSize = 12.5.sp)
                 }
                 if (session.avgHr > 0) {
                     Text("Detak Jantung: ${session.avgHr} / ${session.maxHr} bpm", color = p.textSecondary, fontSize = 12.5.sp)
                 }
-                if (session.avgPowerW != null || session.avgCadenceSpm != null) {
-                    Text("Dinamika: ${session.avgPowerW?.let { "$it W" } ?: "—"} · ${session.avgCadenceSpm?.let { "$it spm" } ?: "—"}", color = p.textSecondary, fontSize = 12.5.sp)
+                if (session.avgPowerW != null || session.avgCadenceSpm != null || session.gctMs != null) {
+                    val dyn = listOfNotNull(
+                        session.avgPowerW?.let { "$it W" },
+                        session.avgCadenceSpm?.let { "$it spm" },
+                        session.gctMs?.let { "GCT $it ms" },
+                        session.strideMeters?.let { "Stride ${Fmt.dec2(it)} m" }
+                    ).joinToString(" · ")
+                    Text("Dinamika: $dyn", color = p.textSecondary, fontSize = 12.5.sp)
+                }
+                if (session.elevationGainM != null || session.caloriesKcal != null) {
+                    val extra = listOfNotNull(
+                        session.elevationGainM?.let { "Elevasi +$it m" },
+                        session.caloriesKcal?.let { "$it kkal" }
+                    ).joinToString(" · ")
+                    Text("Energi & Rute: $extra", color = p.textSecondary, fontSize = 12.5.sp)
                 }
                 if (session.aerobicTe != null) {
                     Text("Training Effect: Aerobik ${Fmt.dec1(session.aerobicTe)} · Anaerobik ${Fmt.dec1(session.anaerobicTe ?: 0.0)}", color = p.textSecondary, fontSize = 12.5.sp)
@@ -1883,10 +2346,22 @@ private fun ActivityDetailSheetDialog(
             }
 
             GlassCard(padding = PaddingValues(16.dp)) {
-                Text("Beban Subjektif sRPE (${session.srpeRating ?: 5}/10)", color = p.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                val curRpe = session.srpeRating
+                Text(
+                    text = if (curRpe != null) "Beban Subjektif sRPE Tersimpan ($curRpe/10)" else "Catat Beban Subjektif sRPE (1–10)",
+                    color = p.textPrimary,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Tersimpan permanen di SQLite perangkat & disinkronkan ke jurnal BioLab Cloud.",
+                    color = p.textMuted,
+                    fontSize = 11.2.sp
+                )
                 Spacer(Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    (2..9).forEach { rpe ->
+                    (1..10).forEach { rpe ->
                         UiPill("RPE $rpe", selected = session.srpeRating == rpe, onClick = { onUpdateSrpe(rpe) })
                     }
                 }
@@ -1958,7 +2433,7 @@ private fun SettingsTtsAndApiKeysDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Setelan Gayuh Health", color = p.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("Setelan Gayuh Health v1.8.0", color = p.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     UiPill("Tutup", onClick = onDismiss)
                 }
 
@@ -1986,9 +2461,9 @@ private fun SettingsTtsAndApiKeysDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Mode AI Bebas Tanpa Guardrail", color = p.textPrimary, fontSize = 13.2.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("Mode AI Bebas + Memori Vektor Global", color = p.textPrimary, fontSize = 13.2.sp, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        text = "Bebas mengobrol topik apa saja di luar maupun di dalam kesehatan secara natural",
+                                        text = "Bebas mengobrol topik apa saja sekaligus terhubung ke Sovereign Global Vector Memory v1.5.0 lintas aplikasi",
                                         color = p.textMuted,
                                         fontSize = 11.sp,
                                         lineHeight = 15.5.sp
@@ -2022,7 +2497,7 @@ private fun SettingsTtsAndApiKeysDialog(
                             listOf(0.85f to "0,85x Santai", 1.00f to "1,0x Normal", 1.15f to "1,15x Gesit", 1.30f to "1,3x Cepat").forEach { (r, lbl) ->
                                 UiPill(
                                     text = lbl,
-                                    selected = kotlin.math.abs(speechRate - r) < 0.04f,
+                                    selected = abs(speechRate - r) < 0.04f,
                                     onClick = { onChangeRate(r) }
                                 )
                             }
@@ -2096,15 +2571,15 @@ private fun SettingsTtsAndApiKeysDialog(
                             }
                         }
 
-                        Text("1. Token Akses Data Garmin Asli & AI Cloud", color = p.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("1. Token Akses Data Garmin Asli & Memori Global", color = p.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = "Isi BIOLAB_SYNC_TOKEN yang sama dengan web gayuh-biolab.pages.dev untuk menarik seluruh data Garmin FR965 aslimu.",
+                            text = "Isi BIOLAB_SYNC_TOKEN & DEVICE_HMAC_SECRET untuk menarik seluruh data Garmin FR965 asli serta menyambungkan Memori Vektor Global v1.5.0.",
                             color = p.textMuted,
                             fontSize = 11.2.sp,
                             lineHeight = 16.sp
                         )
                         CleanInputBox(syncToken, "BIOLAB_SYNC_TOKEN (Wajib untuk Garmin & PDF)", { syncToken = it }, isSecret = true)
-                        CleanInputBox(hmacSecret, "DEVICE_HMAC_SECRET (Untuk Admin Vault Nexus)", { hmacSecret = it }, isSecret = true)
+                        CleanInputBox(hmacSecret, "DEVICE_HMAC_SECRET (Untuk Memori Global & Admin Vault)", { hmacSecret = it }, isSecret = true)
                         CleanInputBox(biolabUrl, "https://gayuh-biolab.pages.dev", { biolabUrl = it })
                         CleanInputBox(nexusUrl, "https://tricore-nexus.pages.dev", { nexusUrl = it })
                         Row(
@@ -2125,9 +2600,9 @@ private fun SettingsTtsAndApiKeysDialog(
                         val hasOai = providerQuotas.any { it.provider == "openai" && it.hasEncryptedKey }
                         val hasCld = providerQuotas.any { it.provider == "claude" && it.hasEncryptedKey }
 
-                        Text("2. Cloud Vault & Direct Fast-Lane (<350 ms)", color = p.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("2. Cloud Vault Provider Keys (AES-256-GCM)", color = p.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = "Menempelkan key di sini juga mengaktifkan Direct Fast-Lane terenkripsi Keystore di perangkatmu (respons instan tanpa antrean server & hitungan token API 100% presisi).",
+                            text = "Seluruh diskusi di Gayuh Health v1.8.0 melewati Cloud Vector Memory v1.5.0 secara default; key lokal di Keystore dipakai sebagai jalur cadangan bila Cloud sedang offline.",
                             color = p.textMuted,
                             fontSize = 11.2.sp,
                             lineHeight = 16.sp
@@ -2179,12 +2654,12 @@ private fun ProviderKeyRow(
         ) {
             CleanInputBox(
                 value = value,
-                placeholder = if (alreadyInCloud) "Aktif di Cloud (tempel untuk Fast-Lane lokal)" else "Tempel API Key...",
+                placeholder = if (alreadyInCloud) "Aktif di Cloud (tempel untuk perbarui)" else "Tempel API Key...",
                 onValueChange = onChange,
                 modifier = Modifier.weight(1f),
                 isSecret = true
             )
-            UiPill(if (alreadyInCloud) "Aktifkan" else "Tes & Simpan", selected = value.isNotBlank(), onClick = onSave)
+            UiPill(if (alreadyInCloud) "Perbarui" else "Tes & Simpan", selected = value.isNotBlank(), onClick = onSave)
         }
     }
 }

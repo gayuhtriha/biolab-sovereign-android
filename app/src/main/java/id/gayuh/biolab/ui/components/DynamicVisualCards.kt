@@ -5,6 +5,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -237,7 +239,7 @@ fun AutonomicAndSleepArchitectureCard(
                 if (sriScore != null && sriScore > 0.0) {
                     append("SRI ${Fmt.dec1(sriScore)} · ")
                 }
-                append("Hutang ${Fmt.dec2(sleepDebtHours)}j")
+                append("Defisit 7M ${Fmt.dec1(sleepDebtHours)}j")
             }
             Text(
                 text = debtSummary,
@@ -352,7 +354,6 @@ fun AerobicPmcAndLoadCard(
 
         Spacer(Modifier.height(11.dp))
 
-        // Clean stacked/spaced metrics footer (Zero horizontal text collision!)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -381,14 +382,13 @@ fun AerobicPmcAndLoadCard(
 }
 
 /**
- * 1:1 BioLab Web Parity Heart Rate Matrix (`petaPanasDetakJam` — `Peta Panas Ritme Hari: Detak Jantungmu per Jam`):
- * - 7 rows (`Sen`..`Min`) x 24 columns (`00`..`23`)
- * - Switchable `30 Hari` vs `Seluruh Riwayat`
- * - Preserves empty gray `null` cells honestly for hours when the watch was taken off (`"belum ada rekaman pada jam ini"`).
- * - Zero fake 24-hour full bars!
+ * 1:1 BioLab Web Parity Heart Rate Matrix (`petaPanasDetakJam`) with both Tap & 2D Drag-Scrubbing!
  */
 @Composable
-fun WebParityHeartRateMatrixCard(matrix: HeartRateHeatmapMatrix) {
+fun WebParityHeartRateMatrixCard(
+    matrix: HeartRateHeatmapMatrix,
+    onScrubActiveChanged: (Boolean) -> Unit = {}
+) {
     val p = LocalLiquidPalette.current
     var selectedRange by remember { mutableStateOf("30hari") }
     var selectedDay by remember { mutableIntStateOf(-1) }
@@ -408,7 +408,7 @@ fun WebParityHeartRateMatrixCard(matrix: HeartRateHeatmapMatrix) {
         )
         Spacer(Modifier.height(3.dp))
         Text(
-            text = "Setiap kotak mewakili 1 jam pada hari tersebut (nilai tengah bpm). Kotak abu-abu menandakan jam sedang tidak dipakai / belum ada rekaman.",
+            text = "Ketuk atau geser jari di atas matriks jam (nilai tengah bpm). Kotak abu-abu menandakan jam sedang tidak dipakai.",
             color = p.textMuted,
             fontSize = 11.2.sp,
             lineHeight = 15.5.sp
@@ -480,7 +480,6 @@ fun WebParityHeartRateMatrixCard(matrix: HeartRateHeatmapMatrix) {
 
         Spacer(Modifier.height(10.dp))
 
-        // Hour header ticks (00, 03, 06, 09, 12, 15, 18, 21)
         Row(modifier = Modifier.fillMaxWidth().padding(start = 30.dp)) {
             listOf("00", "03", "06", "09", "12", "15", "18", "21").forEach { hrLbl ->
                 Text(
@@ -497,7 +496,6 @@ fun WebParityHeartRateMatrixCard(matrix: HeartRateHeatmapMatrix) {
         val thresholds = matrix.scaleThresholdsBpm
         val emptyCellColor = if (p.isDark) Color(0xFF1A2438) else Color(0xFFE6EBF3)
 
-        // 7 x 24 Interactive Matrix (Uses tap gesture so HorizontalPager page swiping never gets blocked!)
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(
                 modifier = Modifier.width(30.dp).height(146.dp),
@@ -519,11 +517,25 @@ fun WebParityHeartRateMatrixCard(matrix: HeartRateHeatmapMatrix) {
                     .height(146.dp)
                     .pointerInput(lens) {
                         detectTapGestures { pos ->
-                            val c = ((pos.x / size.width) * 24f).toInt().coerceIn(0, 23)
-                            val r = ((pos.y / size.height) * 7f).toInt().coerceIn(0, 6)
-                            selectedDay = r
-                            selectedHour = c
+                            selectedHour = ((pos.x / size.width) * 24f).toInt().coerceIn(0, 23)
+                            selectedDay = ((pos.y / size.height) * 7f).toInt().coerceIn(0, 6)
                         }
+                    }
+                    .pointerInput(lens) {
+                        detectDragGestures(
+                            onDragStart = { pos ->
+                                onScrubActiveChanged(true)
+                                selectedHour = ((pos.x / size.width) * 24f).toInt().coerceIn(0, 23)
+                                selectedDay = ((pos.y / size.height) * 7f).toInt().coerceIn(0, 6)
+                            },
+                            onDragEnd = { onScrubActiveChanged(false) },
+                            onDragCancel = { onScrubActiveChanged(false) },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                selectedHour = ((change.position.x / size.width) * 24f).toInt().coerceIn(0, 23)
+                                selectedDay = ((change.position.y / size.height) * 7f).toInt().coerceIn(0, 6)
+                            }
+                        )
                     }
             ) {
                 val gap = 2.dp.toPx()
@@ -563,7 +575,6 @@ fun WebParityHeartRateMatrixCard(matrix: HeartRateHeatmapMatrix) {
 
         Spacer(Modifier.height(9.dp))
 
-        // BioLab Web Color Legend
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -572,7 +583,7 @@ fun WebParityHeartRateMatrixCard(matrix: HeartRateHeatmapMatrix) {
             LegendDot(interpolateBiolabWebHeatmapColor(thresholds.getOrElse(0) { 40 }, thresholds), "${thresholds.getOrElse(0) { 40 }} tenang")
             LegendDot(interpolateBiolabWebHeatmapColor(thresholds.getOrElse(1) { 75 }, thresholds), "${thresholds.getOrElse(1) { 75 }} biasa")
             LegendDot(interpolateBiolabWebHeatmapColor(thresholds.getOrElse(2) { 110 }, thresholds), "${thresholds.getOrElse(2) { 110 }}+ tinggi")
-            LegendDot(emptyCellColor, "lepas jam / kosong")
+            LegendDot(emptyCellColor, "lepas jam")
         }
 
         Spacer(Modifier.height(8.dp))
@@ -587,7 +598,7 @@ fun WebParityHeartRateMatrixCard(matrix: HeartRateHeatmapMatrix) {
                 "${dayFull[selectedDay]} pukul $hStr.00–$hStr.59 · Nilai tengah $bpm bpm · ${Fmt.intId(samples)} rekaman"
             }
         } else {
-            "Ketuk salah satu kotak jam untuk melihat nilai tengah bpm atau jam tanpa rekaman."
+            "Ketuk atau geser jari di kotak jam untuk melihat nilai tengah bpm atau jam tanpa rekaman."
         }
 
         WhisperBox(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)) {
@@ -615,10 +626,6 @@ private fun LegendDot(color: Color, label: String) {
     }
 }
 
-/**
- * Exact BioLab Web `Fk(bpm, [40, 75, 110])` RGB interpolation:
- * `#DBEAFE` (219, 234, 254) -> `#2563EB` (37, 99, 235) -> `#DC2626` (220, 38, 38).
- */
 private fun interpolateBiolabWebHeatmapColor(bpm: Int, thresholds: List<Int>): Color {
     val low = thresholds.getOrElse(0) { 40 }.toFloat()
     val mid = thresholds.getOrElse(1) { 75 }.toFloat()
@@ -646,6 +653,9 @@ private fun interpolateBiolabWebHeatmapColor(bpm: Int, thresholds: List<Int>): C
     return Color(r.roundToInt(), g.roundToInt(), b.roundToInt())
 }
 
+/**
+ * True 120fps Horizontal Drag-Scrubbing + Tap Trend Chart (`7H | 14H | 28H | Semua`)
+ */
 @Composable
 fun ScrubbableTrendChart120fps(
     title: String,
@@ -656,7 +666,8 @@ fun ScrubbableTrendChart120fps(
     tone: SemanticTone,
     selectedRangeDays: Int,
     onSelectRangeDays: (Int) -> Unit,
-    journalDates: Set<String> = emptySet()
+    journalDates: Set<String> = emptySet(),
+    onScrubActiveChanged: (Boolean) -> Unit = {}
 ) {
     val p = LocalLiquidPalette.current
     val accent = p.toneColor(tone)
@@ -670,7 +681,7 @@ fun ScrubbableTrendChart120fps(
             Text(
                 text = title,
                 color = p.textPrimary,
-                fontSize = 16.sp,
+                fontSize = 15.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -683,19 +694,19 @@ fun ScrubbableTrendChart120fps(
                     .padding(2.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                listOf(7, 14, 28).forEach { d ->
+                listOf(7 to "7H", 14 to "14H", 28 to "28H", 365 to "Semua").forEach { (d, lbl) ->
                     val sel = selectedRangeDays == d
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(if (sel) p.navPlate else Color.Transparent)
                             .liquidBounceClick { onSelectRangeDays(d) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .padding(horizontal = 8.5.dp, vertical = 5.dp)
                     ) {
                         Text(
-                            text = "${d}H",
+                            text = lbl,
                             color = if (sel) p.textPrimary else p.textMuted,
-                            fontSize = 11.2.sp,
+                            fontSize = 10.8.sp,
                             fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium
                         )
                     }
@@ -729,9 +740,9 @@ fun ScrubbableTrendChart120fps(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Pita Normal 28H: ${Fmt.dec1Clean(baselineLow)}–${Fmt.dec1Clean(baselineHigh)} $unit",
+                text = "Pita 28H: ${Fmt.dec1Clean(baselineLow)}–${Fmt.dec1Clean(baselineHigh)} $unit (${points.size}h)",
                 color = p.textMuted,
-                fontSize = 11.5.sp
+                fontSize = 11.2.sp
             )
             UiPill(
                 text = "${selDate.takeLast(5)} · ${Fmt.dec1Clean(selVal)} $unit",
@@ -744,12 +755,28 @@ fun ScrubbableTrendChart120fps(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(152.dp)
+                .height(156.dp)
                 .pointerInput(safePoints) {
                     detectTapGestures { pos ->
                         selectedIdx = ((pos.x / size.width) * (safePoints.size - 1)).roundToInt()
                             .coerceIn(0, safePoints.lastIndex)
                     }
+                }
+                .pointerInput(safePoints) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { pos ->
+                            onScrubActiveChanged(true)
+                            selectedIdx = ((pos.x / size.width) * (safePoints.size - 1)).roundToInt()
+                                .coerceIn(0, safePoints.lastIndex)
+                        },
+                        onDragEnd = { onScrubActiveChanged(false) },
+                        onDragCancel = { onScrubActiveChanged(false) },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            selectedIdx = ((change.position.x / size.width) * (safePoints.size - 1)).roundToInt()
+                                .coerceIn(0, safePoints.lastIndex)
+                        }
+                    )
                 }
         ) {
             val vals = safePoints.map { it.second }
@@ -802,7 +829,7 @@ fun ScrubbableTrendChart120fps(
             drawPath(
                 path = curvePath,
                 color = accent,
-                style = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
 
             safePoints.forEachIndexed { i, (dt, v) ->
@@ -812,9 +839,9 @@ fun ScrubbableTrendChart120fps(
                     drawCircle(p.amberContext, radius = 3.5.dp.toPx(), center = Offset(cx, size.height - 4.dp.toPx()))
                 }
                 if (i == clampedIdx) {
-                    drawLine(accent.copy(alpha = 0.30f), Offset(cx, 0f), Offset(cx, size.height), strokeWidth = 1.2.dp.toPx())
-                    drawCircle(accent, radius = 5.dp.toPx(), center = Offset(cx, cy))
-                    drawCircle(Color.White, radius = 2.2.dp.toPx(), center = Offset(cx, cy))
+                    drawLine(accent.copy(alpha = 0.35f), Offset(cx, 0f), Offset(cx, size.height), strokeWidth = 1.4.dp.toPx())
+                    drawCircle(accent, radius = 5.5.dp.toPx(), center = Offset(cx, cy))
+                    drawCircle(Color.White, radius = 2.4.dp.toPx(), center = Offset(cx, cy))
                 }
             }
         }
@@ -855,7 +882,7 @@ fun SportInsightCard(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (session.distanceKm != null && session.pacePerKm != null) {
                 WhisperBox(modifier = Modifier.weight(1f), padding = PaddingValues(11.dp)) {
-                    Text("Jarak & Pace", color = p.textMuted, fontSize = 10.2.sp)
+                    Text("Jarak & Kecepatan", color = p.textMuted, fontSize = 10.2.sp)
                     Text("${Fmt.dec2(session.distanceKm)} km", color = p.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     Text(session.pacePerKm, color = p.textSecondary, fontSize = 10.5.sp, maxLines = 1)
                 }
@@ -896,7 +923,7 @@ fun SportInsightCard(
                 Text(pwrText, color = p.textPrimary, fontSize = 13.8.sp, fontWeight = FontWeight.SemiBold)
                 val subDyn = when {
                     session.avgCadenceSpm != null && session.gctMs != null -> "${session.avgCadenceSpm} spm · GCT ${session.gctMs} ms"
-                    session.avgCadenceSpm != null -> "Cadence ${session.avgCadenceSpm} spm"
+                    session.avgCadenceSpm != null && session.category != "tenis" -> "Cadence ${session.avgCadenceSpm} spm"
                     session.elevationGainM != null -> "Elevasi +${session.elevationGainM} m"
                     else -> "Garmin Forerunner 965"
                 }
@@ -911,7 +938,11 @@ fun SportInsightCard(
                     "Beban ${Fmt.dec0(session.trimp)}"
                 }
                 Text(teText, color = p.textPrimary, fontSize = 13.8.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                val efDec = if (session.efficiencyFactor != null) "EF ${Fmt.dec2(session.efficiencyFactor)}" else "Ketuk untuk detail"
+                val efDec = when {
+                    session.srpeRating != null -> "sRPE Tersimpan ${session.srpeRating}/10"
+                    session.efficiencyFactor != null -> "EF ${Fmt.dec2(session.efficiencyFactor)}"
+                    else -> "Ketuk untuk detail"
+                }
                 Text(efDec, color = p.indigoSport, fontSize = 10.2.sp, maxLines = 1)
             }
         }
@@ -946,10 +977,10 @@ fun GpsRouteVectorCard(track: List<Pair<Float, Float>>) {
     WhisperBox(modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Rute GPS Forerunner 965", color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-            Text("Mulai · Selesai", color = p.textMuted, fontSize = 10.8.sp)
+            Text("Hijau Mulai · Merah Selesai", color = p.textMuted, fontSize = 10.8.sp)
         }
         Spacer(Modifier.height(8.dp))
-        Canvas(modifier = Modifier.fillMaxWidth().height(116.dp)) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(124.dp)) {
             val pad = 12.dp.toPx()
             val w = size.width - pad * 2
             val h = size.height - pad * 2
@@ -966,8 +997,8 @@ fun GpsRouteVectorCard(track: List<Pair<Float, Float>>) {
             )
             val first = track.first()
             val last = track.last()
-            drawCircle(p.emeraldRecovery, radius = 4.5.dp.toPx(), center = Offset(pad + first.first * w, pad + first.second * h))
-            drawCircle(p.roseAlert, radius = 4.5.dp.toPx(), center = Offset(pad + last.first * w, pad + last.second * h))
+            drawCircle(p.emeraldRecovery, radius = 4.8.dp.toPx(), center = Offset(pad + first.first * w, pad + first.second * h))
+            drawCircle(p.roseAlert, radius = 4.8.dp.toPx(), center = Offset(pad + last.first * w, pad + last.second * h))
         }
     }
 }
@@ -1087,11 +1118,22 @@ fun FormattedAiMessageText(
         blocks.forEach { rawLine ->
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty()) return@forEach
+            val isHeading = trimmed.startsWith("#")
             val noHeading = trimmed.removePrefix("### ").removePrefix("## ").removePrefix("# ").trim()
             val numMatch = Regex("""^(\d+)\.\s+(.*)$""").find(noHeading)
             val bulletMatch = Regex("""^[-•*]\s+(.*)$""").find(noHeading)
 
             when {
+                isHeading -> {
+                    Text(
+                        text = parseInlineBoldAnnotated(noHeading, p.indigoSport),
+                        color = p.indigoSport,
+                        fontSize = fontSize * 1.06f,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = lineHeight,
+                        modifier = Modifier.fillMaxWidth().padding(top = 3.dp)
+                    )
+                }
                 numMatch != null -> {
                     val num = numMatch.groupValues[1]
                     val body = numMatch.groupValues[2]

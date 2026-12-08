@@ -6,15 +6,16 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 /**
- * 100% Zero-Dummy Native SQLite WAL Store (DB v5):
- * - Seeds ZERO fake biometric rows, ZERO fake sport sessions, ZERO fake journal timeline items, and ZERO fake Lab/MCU markers!
- * - On upgrade to DB v5 (and on startup), actively purges ALL legacy v1.0-v1.4 seeded dummy rows so existing installs are immediately clean!
+ * 100% Zero-Dummy Native SQLite WAL Store (DB v6):
+ * - Adds persistent `srpe_rating` + `gps_json` + `exec_note` + `rec_note` columns to `sport_sessions_live`
+ *   so subjective sRPE ratings (`1..10`), GPS routes, and post-sport analysis survive app restarts and re-syncs!
  */
 class BiolabLocalStore(context: Context) :
-    SQLiteOpenHelper(context, "biolab_sovereign_wal.db", null, 5) {
+    SQLiteOpenHelper(context, "biolab_sovereign_wal.db", null, 6) {
 
     init {
         setWriteAheadLoggingEnabled(true)
+        ensureV6Columns()
         purgeAllLegacyDummyRows()
     }
 
@@ -73,7 +74,11 @@ class BiolabLocalStore(context: Context) :
                 z2 INTEGER NOT NULL,
                 z3 INTEGER NOT NULL,
                 z4 INTEGER NOT NULL,
-                z5 INTEGER NOT NULL
+                z5 INTEGER NOT NULL,
+                srpe_rating INTEGER,
+                gps_json TEXT,
+                exec_note TEXT,
+                rec_note TEXT
             )
             """.trimIndent()
         )
@@ -114,12 +119,23 @@ class BiolabLocalStore(context: Context) :
         runCatching { db.execSQL("ALTER TABLE daily_metrics ADD COLUMN off_wrist_sleep INTEGER NOT NULL DEFAULT 0") }
         runCatching { db.execSQL("ALTER TABLE journal_events ADD COLUMN is_cloud INTEGER NOT NULL DEFAULT 0") }
         runCatching { db.execSQL("ALTER TABLE lab_markers ADD COLUMN is_cloud INTEGER NOT NULL DEFAULT 0") }
+        runCatching { db.execSQL("ALTER TABLE sport_sessions_live ADD COLUMN srpe_rating INTEGER") }
+        runCatching { db.execSQL("ALTER TABLE sport_sessions_live ADD COLUMN gps_json TEXT") }
+        runCatching { db.execSQL("ALTER TABLE sport_sessions_live ADD COLUMN exec_note TEXT") }
+        runCatching { db.execSQL("ALTER TABLE sport_sessions_live ADD COLUMN rec_note TEXT") }
         purgeDummyRowsInternal(db)
     }
 
-    /**
-     * Permanently removes any previously seeded dummy rows from v1.0-v1.4 SQLite installations!
-     */
+    private fun ensureV6Columns() {
+        runCatching {
+            val db = writableDatabase
+            runCatching { db.execSQL("ALTER TABLE sport_sessions_live ADD COLUMN srpe_rating INTEGER") }
+            runCatching { db.execSQL("ALTER TABLE sport_sessions_live ADD COLUMN gps_json TEXT") }
+            runCatching { db.execSQL("ALTER TABLE sport_sessions_live ADD COLUMN exec_note TEXT") }
+            runCatching { db.execSQL("ALTER TABLE sport_sessions_live ADD COLUMN rec_note TEXT") }
+        }
+    }
+
     fun purgeAllLegacyDummyRows() {
         runCatching {
             purgeDummyRowsInternal(writableDatabase)
@@ -150,6 +166,28 @@ class BiolabLocalStore(context: Context) :
 
     fun purgeSampleDaysBeforeLiveSync() {
         purgeAllLegacyDummyRows()
+    }
+
+    fun getSavedSrpeMap(): Map<String, Int> {
+        val map = mutableMapOf<String, Int>()
+        runCatching {
+            readableDatabase.rawQuery(
+                "SELECT id, srpe_rating FROM sport_sessions_live WHERE srpe_rating IS NOT NULL",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    map[c.getString(0)] = c.getInt(1)
+                }
+            }
+        }
+        return map
+    }
+
+    fun updateSportSessionSrpe(sessionId: String, rpe: Int) {
+        runCatching {
+            val cv = ContentValues().apply { put("srpe_rating", rpe.coerceIn(1, 10)) }
+            writableDatabase.update("sport_sessions_live", cv, "id = ?", arrayOf(sessionId))
+        }
     }
 
     private fun insertDayInternal(db: SQLiteDatabase, d: DailyBiometricRow, isSample: Boolean = false) {
@@ -253,6 +291,23 @@ class BiolabLocalStore(context: Context) :
         }
     }
 
+    private fun encodeGpsTrack(pts: List<Pair<Float, Float>>): String? {
+        if (pts.size < 2) return null
+        return pts.take(120).joinToString(";") { "${(it.first * 1000f).toInt()},${(it.second * 1000f).toInt()}" }
+    }
+
+    private fun decodeGpsTrack(raw: String?): List<Pair<Float, Float>> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.split(";").mapNotNull { tok ->
+            val parts = tok.split(",")
+            if (parts.size == 2) {
+                val x = parts[0].toIntOrNull() ?: return@mapNotNull null
+                val y = parts[1].toIntOrNull() ?: return@mapNotNull null
+                (x / 1000f).coerceIn(0f, 1f) to (y / 1000f).coerceIn(0f, 1f)
+            } else null
+        }
+    }
+
     fun upsertLiveSportSession(s: SportSessionRecord, sortTimestamp: String) {
         val z1 = s.zones.getOrNull(0)?.percent ?: 0
         val z2 = s.zones.getOrNull(1)?.percent ?: 0
@@ -284,6 +339,11 @@ class BiolabLocalStore(context: Context) :
             put("z3", z3)
             put("z4", z4)
             put("z5", z5)
+            if (s.srpeRating != null) put("srpe_rating", s.srpeRating) else putNull("srpe_rating")
+            val gpsStr = encodeGpsTrack(s.gpsTrackNormalized)
+            if (gpsStr != null) put("gps_json", gpsStr) else putNull("gps_json")
+            put("exec_note", s.insightExecution)
+            put("rec_note", s.insightRecovery)
         }
         writableDatabase.insertWithOnConflict("sport_sessions_live", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -292,7 +352,7 @@ class BiolabLocalStore(context: Context) :
         val live = mutableListOf<SportSessionRecord>()
         runCatching {
             readableDatabase.rawQuery(
-                "SELECT id, date_label, start_wib, category, badge, title, duration_min, distance_km, pace_str, avg_hr, max_hr, avg_cadence, avg_power, elev_m, calories, aerobic_te, anaerobic_te, trimp, z1, z2, z3, z4, z5 FROM sport_sessions_live ORDER BY sort_ts DESC LIMIT 30",
+                "SELECT id, date_label, start_wib, category, badge, title, duration_min, distance_km, pace_str, avg_hr, max_hr, avg_cadence, avg_power, elev_m, calories, aerobic_te, anaerobic_te, trimp, z1, z2, z3, z4, z5, srpe_rating, gps_json, exec_note, rec_note FROM sport_sessions_live ORDER BY sort_ts DESC LIMIT 40",
                 null
             ).use { c ->
                 while (c.moveToNext()) {
@@ -312,6 +372,10 @@ class BiolabLocalStore(context: Context) :
                     val z3 = c.getInt(20)
                     val z4 = c.getInt(21)
                     val z5 = c.getInt(22)
+                    val srpe = if (c.isNull(23)) null else c.getInt(23)
+                    val gps = if (c.isNull(24)) emptyList() else decodeGpsTrack(c.getString(24))
+                    val execNote = if (c.isNull(25)) null else c.getString(25)
+                    val recNote = if (c.isNull(26)) null else c.getString(26)
                     val ef = if (pow != null && avgHr > 80) {
                         ((pow.toDouble() / avgHr.toDouble()) * 100.0).toInt() / 100.0
                     } else null
@@ -342,20 +406,26 @@ class BiolabLocalStore(context: Context) :
                             efficiencyFactor = ef,
                             decouplingPct = null,
                             trimp = trimp,
-                            srpeRating = null,
+                            srpeRating = srpe,
                             weatherTempC = null,
-                            verdictBadge = if (aerTe != null) "TE ${Fmt.dec1(aerTe)}" else "Garmin Asli",
+                            verdictBadge = when {
+                                srpe != null && aerTe != null -> "TE ${Fmt.dec1(aerTe)} · RPE $srpe"
+                                aerTe != null -> "TE ${Fmt.dec1(aerTe)}"
+                                srpe != null -> "RPE $srpe/10"
+                                else -> "Garmin Asli"
+                            },
                             verdictTone = SemanticTone.RECOVERY,
-                            insightExecution = "Data sesi asli Garmin Forerunner 965 ($avgHr / $maxHr bpm).",
-                            insightRecovery = "Distribusi zona detak: Z2 $z2% · Z3 $z3% · Z4-Z5 ${z4 + z5}%.",
-                            nextRecommendation = "Ketuk untuk melihat rincian metrik sesi.",
+                            insightExecution = execNote?.takeIf { it.isNotBlank() } ?: "Data sesi asli Garmin Forerunner 965 ($avgHr / $maxHr bpm).",
+                            insightRecovery = recNote?.takeIf { it.isNotBlank() } ?: "Distribusi zona detak: Z2 $z2% · Z3 $z3% · Z4-Z5 ${z4 + z5}%.",
+                            nextRecommendation = "Ketuk untuk melihat rincian metrik sesi, rute GPS & beban sRPE.",
                             zones = listOf(
                                 SportZoneSlice("Z1", z1, SemanticTone.SLEEP),
                                 SportZoneSlice("Z2", z2, SemanticTone.RECOVERY),
                                 SportZoneSlice("Z3", z3, SemanticTone.SPORT),
                                 SportZoneSlice("Z4", z4, SemanticTone.CONTEXT),
                                 SportZoneSlice("Z5", z5, SemanticTone.ALERT)
-                            )
+                            ),
+                            gpsTrackNormalized = gps
                         )
                     )
                 }

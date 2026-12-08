@@ -15,9 +15,12 @@ import id.gayuh.biolab.data.ChatVisualBlock
 import id.gayuh.biolab.data.DailyBiometricRow
 import id.gayuh.biolab.data.DataOriginMode
 import id.gayuh.biolab.data.EcosystemMonitoringSnapshot
+import id.gayuh.biolab.data.Fmt
+import id.gayuh.biolab.data.GlobalVaultSnapshotState
 import id.gayuh.biolab.data.HardwareKeystoreVault
 import id.gayuh.biolab.data.JournalEventRecord
 import id.gayuh.biolab.data.LabMarkerRecord
+import id.gayuh.biolab.data.LabMcuExtractedDraft
 import id.gayuh.biolab.data.LiquidThemeMode
 import id.gayuh.biolab.data.LiveAnsweringLlmState
 import id.gayuh.biolab.data.LiveWeatherTelemetry
@@ -29,6 +32,7 @@ import id.gayuh.biolab.data.PdfDownloadCenterState
 import id.gayuh.biolab.data.ScienceEngineF01ToF08
 import id.gayuh.biolab.data.ScientificRadarSummary
 import id.gayuh.biolab.data.SemanticTone
+import id.gayuh.biolab.data.SharedLabIntakeState
 import id.gayuh.biolab.data.SportSessionRecord
 import id.gayuh.biolab.data.SyncProgressState
 import id.gayuh.biolab.data.TurnTokenLedgerEntry
@@ -47,6 +51,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -85,7 +90,10 @@ data class BiolabUiState(
     val settingsInitialTab: Int = 0,
     val vaultFeedbackMessage: String = "",
     val simLoadChoice: String = "mod",
-    val simSleepChoice: String = "opt"
+    val simSleepChoice: String = "opt",
+    val globalVault: GlobalVaultSnapshotState = GlobalVaultSnapshotState(),
+    val sharedLabIntake: SharedLabIntakeState = SharedLabIntakeState(),
+    val morningPerceptionFeedback: String = ""
 )
 
 class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnListener {
@@ -133,6 +141,7 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
         if (vault.hasAuthCredentials()) {
             socketClient.connect()
             triggerFullGarminAndCloudSync()
+            refreshGlobalVault()
         } else {
             refreshWeatherAndInfrastructure()
         }
@@ -150,6 +159,7 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
             "gemini" -> "GOOGLE GEMINI"
             "claude" -> "ANTHROPIC CLAUDE"
             "openai" -> "OPENAI"
+            "tricore" -> "TRICORE 3-CORTEX"
             else -> "WORKERS AI FALLBACK"
         }
         val isFallback = modelId.contains("llama", ignoreCase = true) || modelId.startsWith("@cf/", ignoreCase = true)
@@ -211,10 +221,10 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
             vault.getLocalProviderKey("openai").isNotEmpty()
 
         val welcomeTurn = ChatTurnUiModel(
-            id = "welcome_v15",
+            id = "welcome_v18",
             isUser = false,
             text = if (hasAuth) {
-                "Hai Gayuh, mau diskusi apa hari ini?"
+                "Hai Gayuh, terhubung ke Memori Vektor Global v1.5.0 & BioLab Garmin. Mau diskusi apa hari ini?"
             } else {
                 "Hubungkan token BioLab atau API key di Setelan untuk mulai ngobrol dan menarik data Garmin aslimu."
             },
@@ -260,10 +270,12 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
     private fun pushDeviceContextToSocket() {
         val s = _uiState.value
         val today = s.dailyRows.lastOrNull()
+        val authReadiness = s.webExtra.serverOverrides.readinessScore ?: today?.readiness
         val digest = buildJsonObject {
             put("data_origin", JsonPrimitive(s.syncProgress.originMode.name))
             if (today != null) {
-                put("readiness", JsonPrimitive(today.readiness))
+                put("readiness", JsonPrimitive(authReadiness ?: today.readiness))
+                s.webExtra.serverOverrides.readinessZone?.let { put("readiness_zone", JsonPrimitive(it)) }
                 put("hrv_ms", JsonPrimitive(today.hrvMs))
                 put("rhr_bpm", JsonPrimitive(today.rhrBpm))
                 put("tsb_form", JsonPrimitive(s.advancedPhysiology.tsbForm))
@@ -274,6 +286,10 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
             put("pace_adj_sec_km", JsonPrimitive(s.weather.paceAdjustmentSecPerKm))
         }
         socketClient.syncDeviceContext(s.activeSegment.name.lowercase(), digest, sensors)
+    }
+
+    fun onAppBackgrounded() {
+        voiceController.onAppBackgrounded()
     }
 
     fun selectPreferredModel(modelId: String) {
@@ -314,12 +330,6 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
         }
     }
 
-    /**
-     * Direct In-App PDF Downloader (Never exits to BioLab Web browser!):
-     * 1. Fetches official BioLab Cloud PDF (`getLaporanPdfUnduhan` -> `urlUnduh`).
-     * 2. Falls back seamlessly to native vector Android `PdfDocument` if cloud PDF is unavailable/offline.
-     * 3. Saves straight to `Downloads/GayuhHealth/` and unlocks 1-tap `Buka PDF` & `Bagikan` inside the app!
-     */
     fun downloadPdfInApp(reportId: String) {
         val currentPdf = _uiState.value.pdfCenter
         if (currentPdf.activeDownloadingId != null) return
@@ -399,7 +409,15 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
         if (_uiState.value.activeSegment == segment) return
         _uiState.update { it.copy(activeSegment = segment) }
         if (segment == MainSegment.MONITORING) probeMonitoringNow()
+        if (segment == MainSegment.JURNAL_LAB && _uiState.value.globalVault.habits.isEmpty() && vault.hasAuthCredentials()) {
+            refreshGlobalVault()
+        }
         pushDeviceContextToSocket()
+    }
+
+    fun openGlobalMemoryExplorer() {
+        _uiState.update { it.copy(activeSegment = MainSegment.JURNAL_LAB) }
+        refreshGlobalVault()
     }
 
     fun setTrendRange(days: Int) {
@@ -427,6 +445,7 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
     }
 
     fun setVoiceSanctuaryVisible(visible: Boolean) {
+        voiceController.setSanctuaryActive(visible)
         _uiState.update { it.copy(showVoiceSanctuary = visible) }
         if (!visible && voiceController.orbMode.value != VoiceOrbMode.IDLE) {
             voiceController.bargeInStop()
@@ -443,6 +462,220 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
         viewModelScope.launch {
             val updated = syncRepo.fetchPurwokertoWeather(_uiState.value.weather)
             _uiState.update { it.copy(weather = updated) }
+        }
+    }
+
+    fun submitMorningPerception(score1To5: Int) {
+        val clamped = score1To5.coerceIn(1, 5)
+        val dt = todayIsoDate()
+        localStore.addJournalEvent(
+            date = dt,
+            category = "Perasaan Pagi",
+            note = "Skor persepsi pagi $clamped/5 (cek silent overreaching)",
+            exclude = false,
+            auto = false
+        )
+        reloadLocalDatabase()
+        _uiState.update { it.copy(morningPerceptionFeedback = "Menyimpan skor persepsi pagi $clamped/5 ke BioLab Cloud...") }
+        viewModelScope.launch {
+            val ok = syncRepo.submitMorningPerceptionToCloud(dt, clamped)
+            _uiState.update {
+                it.copy(
+                    morningPerceptionFeedback = if (ok) {
+                        "Tersimpan: skor rasa badan pagi $clamped/5 tercatat di Jurnal & BioLab Cloud."
+                    } else {
+                        "Tersimpan di Jurnal perangkat ($clamped/5)."
+                    }
+                )
+            }
+        }
+    }
+
+    fun handleSharedLabOrDocumentIntake(cachedFilePath: String?, mimeType: String, rawText: String) {
+        val fileObj = cachedFilePath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+        val fileName = fileObj?.name ?: " Teks_Lab_MCU"
+        _uiState.update {
+            it.copy(
+                activeSegment = MainSegment.JURNAL_LAB,
+                sharedLabIntake = SharedLabIntakeState(
+                    isProcessing = true,
+                    sourceFileName = fileName.trim(),
+                    statusMessage = "Mengunggah lampiran aman ke Cloud R2 & mengekstrak draf biomarker MCU..."
+                )
+            )
+        }
+        viewModelScope.launch {
+            val dt = todayIsoDate()
+            var uploadedR2Key: String? = null
+            var textSnippet = rawText
+            if (fileObj != null) {
+                val bytes = withContext(Dispatchers.IO) { runCatching { fileObj.readBytes() }.getOrNull() }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    if (mimeType.startsWith("text/") || fileName.endsWith(".txt", true) || fileName.endsWith(".csv", true)) {
+                        val fileText = runCatching { bytes.toString(Charsets.UTF_8) }.getOrDefault("")
+                        if (fileText.isNotBlank()) {
+                            textSnippet = listOf(rawText, fileText).filter { it.isNotBlank() }.joinToString("\n")
+                        }
+                    }
+                    uploadedR2Key = syncRepo.uploadFileBytesToR2(bytes, fileObj.name, mimeType.ifBlank { "application/octet-stream" })
+                }
+            }
+
+            val intakeNote = buildString {
+                append("Lampiran Lab/Dokumen: ${fileName.trim()}")
+                if (!uploadedR2Key.isNullOrBlank()) append(" [R2: $uploadedR2Key]")
+                if (rawText.isNotBlank()) append(" · ${rawText.take(120)}")
+            }
+            localStore.addJournalEvent(dt, "Intake Dokumen MCU", intakeNote, false, false)
+            reloadLocalDatabase()
+            syncRepo.pushLifeEventToCloud(dt, "Intake Dokumen MCU", intakeNote, false)
+
+            val (drafts, statusMsg) = syncRepo.extractLabMcuDraftsViaAi(
+                dateIso = dt,
+                fileName = fileName.trim(),
+                r2Key = uploadedR2Key,
+                rawTextSnippet = textSnippet
+            )
+            _uiState.update {
+                it.copy(
+                    sharedLabIntake = SharedLabIntakeState(
+                        isProcessing = false,
+                        sourceFileName = fileName.trim(),
+                        r2Key = uploadedR2Key,
+                        statusMessage = statusMsg,
+                        drafts = drafts
+                    )
+                )
+            }
+        }
+    }
+
+    fun requestManualAiLabExtractFromText(rawText: String) {
+        val cleaned = rawText.trim()
+        if (cleaned.isEmpty()) return
+        _uiState.update {
+            it.copy(
+                sharedLabIntake = it.sharedLabIntake.copy(
+                    isProcessing = true,
+                    sourceFileName = "Teks Hasil Lab MCU",
+                    statusMessage = "Mengekstrak kandidat parameter biomarker ke kartu draf..."
+                )
+            )
+        }
+        viewModelScope.launch {
+            val (drafts, msg) = syncRepo.extractLabMcuDraftsViaAi(
+                dateIso = todayIsoDate(),
+                fileName = "Teks Hasil Lab MCU",
+                r2Key = _uiState.value.sharedLabIntake.r2Key,
+                rawTextSnippet = cleaned
+            )
+            _uiState.update {
+                it.copy(
+                    sharedLabIntake = it.sharedLabIntake.copy(
+                        isProcessing = false,
+                        statusMessage = msg,
+                        drafts = drafts
+                    )
+                )
+            }
+        }
+    }
+
+    fun updateLabDraftItem(id: String, parameter: String, valueText: String, referenceRange: String) {
+        _uiState.update { st ->
+            st.copy(
+                sharedLabIntake = st.sharedLabIntake.copy(
+                    drafts = st.sharedLabIntake.drafts.map { d ->
+                        if (d.id == id) d.copy(parameter = parameter, valueText = valueText, referenceRange = referenceRange) else d
+                    }
+                )
+            )
+        }
+    }
+
+    fun dismissLabDraftItem(id: String) {
+        _uiState.update { st ->
+            st.copy(
+                sharedLabIntake = st.sharedLabIntake.copy(
+                    drafts = st.sharedLabIntake.drafts.filterNot { it.id == id }
+                )
+            )
+        }
+    }
+
+    fun confirmAndSaveLabDraftItem(draft: LabMcuExtractedDraft) {
+        if (draft.parameter.isBlank() || draft.valueText.isBlank()) return
+        addLabMarkerEntry(draft.parameter, draft.valueText, draft.referenceRange)
+        _uiState.update { st ->
+            val rem = st.sharedLabIntake.drafts.filterNot { it.id == draft.id }
+            st.copy(
+                sharedLabIntake = st.sharedLabIntake.copy(
+                    drafts = rem,
+                    statusMessage = if (rem.isEmpty()) {
+                        "Seluruh draf hasil Lab MCU yang dikonfirmasi telah tersimpan ke BioLab."
+                    } else {
+                        "Tersimpan: ${draft.parameter} (${draft.valueText}) · Sisa ${rem.size} draf."
+                    }
+                )
+            )
+        }
+    }
+
+    fun refreshGlobalVault() {
+        _uiState.update { it.copy(globalVault = it.globalVault.copy(isLoading = true)) }
+        viewModelScope.launch {
+            val snap = syncRepo.fetchGlobalVaultSnapshot()
+            _uiState.update { it.copy(globalVault = snap) }
+        }
+    }
+
+    fun addGlobalMemoryFact(domainScope: String, statement: String, pinned: Boolean = true) {
+        val clean = statement.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { it.copy(globalVault = it.globalVault.copy(isLoading = true, statusMessage = "Menyimpan fakta ke Brankas Memori Global...")) }
+        viewModelScope.launch {
+            val ok = syncRepo.addOrPinGlobalHabit(domainScope, clean, pinned)
+            val snap = syncRepo.fetchGlobalVaultSnapshot()
+            _uiState.update {
+                it.copy(
+                    globalVault = snap.copy(
+                        statusMessage = if (ok) "Fakta tersimpan & disematkan lintas aplikasi (Gayuh Health + Nexus Synapse)." else "Gagal menyimpan fakta — periksa DEVICE_HMAC_SECRET."
+                    )
+                )
+            }
+        }
+    }
+
+    fun togglePinGlobalMemory(id: String, pinned: Boolean) {
+        viewModelScope.launch {
+            syncRepo.togglePinGlobalHabit(id, pinned)
+            val snap = syncRepo.fetchGlobalVaultSnapshot()
+            _uiState.update { it.copy(globalVault = snap) }
+        }
+    }
+
+    fun deleteGlobalMemoryHabit(id: String) {
+        viewModelScope.launch {
+            syncRepo.archiveGlobalHabit(id)
+            val snap = syncRepo.fetchGlobalVaultSnapshot()
+            _uiState.update { it.copy(globalVault = snap.copy(statusMessage = "Memori kanon diarsipkan dari brankas global.")) }
+        }
+    }
+
+    fun deleteGlobalMemoryVector(id: String) {
+        viewModelScope.launch {
+            syncRepo.archiveGlobalVector(id)
+            val snap = syncRepo.fetchGlobalVaultSnapshot()
+            _uiState.update { it.copy(globalVault = snap.copy(statusMessage = "Vektor semantik 1024-d diarsipkan.")) }
+        }
+    }
+
+    fun consolidateGlobalMemory() {
+        _uiState.update { it.copy(globalVault = it.globalVault.copy(isLoading = true, statusMessage = "Mengkonsolidasi memori duplikat...")) }
+        viewModelScope.launch {
+            val msg = syncRepo.consolidateGlobalVault()
+            val snap = syncRepo.fetchGlobalVaultSnapshot()
+            _uiState.update { it.copy(globalVault = snap.copy(statusMessage = msg)) }
         }
     }
 
@@ -610,10 +843,33 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
     }
 
     fun updateSportSrpe(sessionId: String, rpe: Int) {
+        val clamped = rpe.coerceIn(1, 10)
+        localStore.updateSportSessionSrpe(sessionId, clamped)
+        val matched = _uiState.value.sportSessions.firstOrNull { it.id == sessionId }
         _uiState.update { state ->
-            val updatedList = state.sportSessions.map { s -> if (s.id == sessionId) s.copy(srpeRating = rpe) else s }
-            val updatedSel = state.selectedSportDetail?.let { if (it.id == sessionId) it.copy(srpeRating = rpe) else it }
+            val updatedList = state.sportSessions.map { s ->
+                if (s.id == sessionId) {
+                    val newVerdict = if (s.aerobicTe != null) "TE ${Fmt.dec1(s.aerobicTe)} · RPE $clamped" else "RPE $clamped/10"
+                    s.copy(srpeRating = clamped, verdictBadge = newVerdict)
+                } else s
+            }
+            val updatedSel = state.selectedSportDetail?.let { s ->
+                if (s.id == sessionId) {
+                    val newVerdict = if (s.aerobicTe != null) "TE ${Fmt.dec1(s.aerobicTe)} · RPE $clamped" else "RPE $clamped/10"
+                    s.copy(srpeRating = clamped, verdictBadge = newVerdict)
+                } else s
+            }
             state.copy(sportSessions = updatedList, selectedSportDetail = updatedSel)
+        }
+        if (matched != null) {
+            viewModelScope.launch {
+                syncRepo.pushLifeEventToCloud(
+                    date = matched.date,
+                    category = "sRPE Olahraga",
+                    note = "${matched.title}: beban subjektif sRPE $clamped/10 (durasi ${Fmt.dec1(matched.durationMinutes)} mnt)",
+                    excludeBaseline = false
+                )
+            }
         }
     }
 
@@ -627,11 +883,12 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
         vault.biolabWebUrl = biolabUrl
         vault.biolabSyncToken = syncToken
         vault.deviceHmacSecret = hmacSecret
-        _uiState.update { it.copy(vaultFeedbackMessage = "Token tersimpan! Menarik data Garmin asli & mengoptimalkan model AI...") }
+        _uiState.update { it.copy(vaultFeedbackMessage = "Token tersimpan! Menarik data Garmin asli & membuka Brankas Memori Global...") }
         seedNaturalGreeting()
         socketClient.disconnect()
         socketClient.connect()
         triggerFullGarminAndCloudSync()
+        refreshGlobalVault()
     }
 
     fun pushProviderKeyToCloud(provider: String, apiKey: String) {
@@ -640,7 +897,7 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
             return
         }
         _uiState.update {
-            it.copy(vaultFeedbackMessage = "Menguji koneksi live ${provider.uppercase()} & mengaktifkan Direct Fast-Lane...")
+            it.copy(vaultFeedbackMessage = "Menguji koneksi live ${provider.uppercase()} & menyimpan ke Cloud Vault...")
         }
         viewModelScope.launch {
             val report = syncRepo.verifyAndPushProviderApiKey(provider, apiKey)
@@ -651,11 +908,12 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
     }
 
     fun runFullCloudSelfTest() {
-        _uiState.update { it.copy(vaultFeedbackMessage = "Menjalankan verifikasi otomatis BioLab & Cloud Vault...") }
+        _uiState.update { it.copy(vaultFeedbackMessage = "Menjalankan verifikasi otomatis BioLab & Global Vector Vault v1.5.0...") }
         viewModelScope.launch {
             val report = syncRepo.runFullEndToEndCloudVerification()
             _uiState.update { it.copy(vaultFeedbackMessage = report) }
             probeMonitoringNow()
+            refreshGlobalVault()
         }
     }
 
@@ -691,8 +949,16 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
 
         val s = _uiState.value
         val today = s.dailyRows.lastOrNull()
+        val authReadiness = s.webExtra.serverOverrides.readinessScore ?: today?.readiness
+        val authZone = s.webExtra.serverOverrides.readinessZone
+        val authReason = s.webExtra.serverOverrides.readinessReason
         val compactHealthCtx = if (AiTextCleaner.isHealthOrSportRelatedQuery(q) && today != null) {
-            "Data ${today.date}: Kesiapan ${today.readiness}, HRV ${today.hrvMs} ms, RHR ${today.rhrBpm} bpm, TSB Form ${s.advancedPhysiology.tsbForm}, Cuaca ${s.weather.tempC}C"
+            buildString {
+                append("Data ${today.date}: Kesiapan BioLab ${authReadiness ?: today.readiness}")
+                if (!authZone.isNullOrBlank()) append(" (Zona $authZone)")
+                if (!authReason.isNullOrBlank()) append(" [$authReason]")
+                append(", HRV ${today.hrvMs} ms, RHR ${today.rhrBpm} bpm, Tidur ${Fmt.dec1(today.sleepHours)}j, TSB Form ${s.advancedPhysiology.tsbForm}, Cuaca Purwokerto ${s.weather.tempC}C")
+            }
         } else null
 
         socketClient.askQuestion(
@@ -754,12 +1020,16 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
         completionTokens: Int,
         tokPerSec: Double,
         latencyMs: Long,
-        loggedContextEvent: String?
+        loggedContextEvent: String?,
+        memoryBadge: String?
     ) {
         voiceController.markTurnFinishedIfSilent()
         if (!loggedContextEvent.isNullOrBlank()) {
             localStore.addJournalEvent(todayIsoDate(), "Konteks Percakapan", loggedContextEvent, false, auto = true)
             reloadLocalDatabase()
+        }
+        if (!memoryBadge.isNullOrBlank()) {
+            refreshGlobalVault()
         }
         val turnCostUsd = AiTextCleaner.computeModelCostUsd(leadModel, promptTokens, completionTokens, cachedPromptTokens)
         val friendly = AiTextCleaner.friendlyModelName(leadModel)
@@ -812,6 +1082,7 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
                             routeTag = routeLabel,
                             isStreaming = false,
                             leadModelUsed = leadModel,
+                            memoryBadge = memoryBadge,
                             promptTokensEst = promptTokens,
                             cachedTokensEst = cachedPromptTokens,
                             completionTokensEst = completionTokens
@@ -841,7 +1112,10 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
                         t.copy(
                             text = if (!correctedAnswer.isNullOrBlank()) correctedAnswer else t.text,
                             tone = tone,
-                            criticModelUsed = criticModel
+                            councilBadge = councilBadge.takeIf { it.isNotBlank() },
+                            criticModelUsed = criticModel,
+                            visualBlock = visualBlock ?: t.visualBlock,
+                            followUps = if (followUps.isNotEmpty()) followUps else t.followUps
                         )
                     } else t
                 }

@@ -18,10 +18,9 @@ data class V12ModelCostSpec(
 )
 
 /**
- * Bulletproof AI Stream & TTS Sanitizer + Official Tri-Core Nexus v1.2 Token & Cache Cost Calculator (`v1.5.1`):
- * - Aligned 1:1 with backend v1.2 specialist roster (`claude-haiku-5-5`, `gpt-6-luna`, `gemini-3.5-flash-lite`,
- *   `claude-sonnet-5-5`, `gpt-6.2-sol`) and Pure Static Prefix Prompt Caching (`90%-95%` cache read discount).
- * - Strips any residual `logger { ... }` or split JSON fragments so TTS and screen remain 100% clean.
+ * Bulletproof AI Stream & TTS Sanitizer + Official Tri-Core Nexus v1.5.0 Token & Cache Cost Calculator (`v1.8.0`):
+ * - Supports `"auto"` (Smart Router 5-Tier), `"council"` (Sidang 3-Cortex), and all 5 specialist models.
+ * - Holds back partial `<deep_layers`, `<memory_extract`, `vault_ops`, and `logger {` tails during streaming.
  */
 object AiTextCleaner {
 
@@ -88,21 +87,23 @@ object AiTextCleaner {
         )
     )
 
+    private val deepTagBlockRegex = Regex("""(?is)<(?:deep_layers|memory_extract|vault_ops)\b[^>]*>.*?(?:</(?:deep_layers|memory_extract|vault_ops)>|$)""")
     private val loggerStartRegex = Regex("""(?i)(?:```(?:json|[a-z]*)?\s*)?\blogger\s*[:\-]?\s*\{[\s\S]*$""")
     private val rawJsonObjectTailRegex = Regex(
-        """(?i)(?:\n|\s*)\{\s*["'](?:event|description|timestamp|data|hrv|rhr|readiness|metric_date|trace_id)["']\s*:[\s\S]*$"""
+        """(?i)(?:\n|\s*)\{\s*["'](?:event|description|timestamp|data|hrv|rhr|readiness|metric_date|trace_id|memory_ops|vault_ops)["']\s*:[\s\S]*$"""
     )
-    private val fencedBlockTailRegex = Regex("""(?i)```(?:json)?\s*\{[\s\S]*$""")
+    private val fencedBlockTailRegex = Regex("""(?i)```(?:json|deep_layers|memory_op|vault_ops|logger)?\s*\{[\s\S]*$""")
     private val trailingDataSectionRegex = Regex(
         """(?im)\n+(?:#{1,4}\s*|\*\*)?(?:data lengkap|ringkasan data|data terkait|data biometrik|metrik saat ini|snapshot data|log sistem|catatan logger|ringkasan angka)\b[\s\S]*$"""
     )
     private val traceBracketRegex = Regex("""\[Trace:\s*[^\]]+\]""", RegexOption.IGNORE_CASE)
+    private val outOfLibraryRegex = Regex("""\*?\(\s*Di\s+luar\s+pustaka\s+proyek\.?\s*\)\*?""", RegexOption.IGNORE_CASE)
     private val stiffIntroRegex = Regex(
         """(?i)^(?:halo!?\s*)?saya adalah 3-cortex,?\s*asisten kesehatan pribadi (?:anda|kamu),?\s*(?:gayuh)?\.?\s*(?:saya diintegrasikan dengan[^\n.]*\.\s*)?"""
     )
 
     private val splitTelemetryFragmentRegex = Regex(
-        """(?i)(?:\blogger\s*[:\-]?\s*\{|["'](?:event|description|timestamp|readiness)["']\s*:|["']data["']\s*:\s*\{|\d{3}Z["']\s*,|\+\d{2}:\d{2}["']\s*,|["']hrv["']\s*:\s*\d)"""
+        """(?i)(?:\blogger\s*[:\-]?\s*\{|<(?:deep_layers|memory_extract|vault_ops)|["'](?:event|description|timestamp|readiness)["']\s*:|["']data["']\s*:\s*\{|\d{3}Z["']\s*,|\+\d{2}:\d{2}["']\s*,|["']hrv["']\s*:\s*\d)"""
     )
 
     private val boldRegex = Regex("""\*\*(.*?)\*\*""")
@@ -127,12 +128,15 @@ object AiTextCleaner {
         }
 
         var cleaned = raw
+            .replace(deepTagBlockRegex, "")
+            .replace(outOfLibraryRegex, "")
             .replace(fencedBlockTailRegex, "")
             .replace(loggerStartRegex, "")
             .replace(rawJsonObjectTailRegex, "")
             .replace(trailingDataSectionRegex, "")
             .replace(traceBracketRegex, "")
             .replace(Regex("""(?i)(?:\n|\s+)logger\s*[:\-]?\s*$"""), "")
+            .replace(Regex("""(?i)<(?:deep_layers|memory_extract|vault_ops)?$"""), "")
             .replace(Regex("""(?i)```\s*(?:json)?\s*$"""), "")
             .trim()
 
@@ -146,11 +150,6 @@ object AiTextCleaner {
     }
 
     fun toNaturalSpokenIndonesian(raw: String): String {
-        if (containsLoggerOrTelemetryJson(raw)) {
-            val (beforeLogger, _) = stripLoggerAndArtifacts(raw)
-            if (beforeLogger.isBlank() || containsLoggerOrTelemetryJson(beforeLogger)) return ""
-            return cleanMarkdownForSpeech(beforeLogger)
-        }
         val (noLogger, _) = stripLoggerAndArtifacts(raw)
         if (noLogger.isBlank() || containsLoggerOrTelemetryJson(noLogger)) return ""
         return cleanMarkdownForSpeech(noLogger)
@@ -176,14 +175,9 @@ object AiTextCleaner {
         return max(1, ceil(clean.length / 4.0).toInt())
     }
 
-    /**
-     * Flags retired pre-December-2026 models (`gemini-2.5-*`, `claude-sonnet-4*`, `claude-3-5-*`, `gpt-4*`)
-     * AND locked Tier-3 budget-drainers (`claude-opus-5-5`, `claude-fable-5-2`, `gpt-6.2-astra`).
-     * Never flags active v1.2 models (`claude-haiku-5-5`, `gpt-6-luna`, `gemini-3.5-flash-lite`, `claude-sonnet-5-5`, `gpt-6.2-sol`)!
-     */
     fun isRetiredOrLockedModel(modelId: String): Boolean {
         val m = modelId.lowercase().trim()
-        if (m.isEmpty()) return false
+        if (m.isEmpty() || m == "auto" || m == "council") return false
         return m.startsWith("gemini-2.5") ||
             m.startsWith("gemini-2.0") ||
             m.startsWith("gemini-1.5") ||
@@ -200,7 +194,8 @@ object AiTextCleaner {
     fun normalizeToV12Model(modelId: String): String {
         val m = modelId.lowercase().trim()
         return when {
-            m == "claude-haiku-5-5" || m == "gpt-6-luna" || m == "gemini-3.5-flash-lite" ||
+            m == "auto" || m == "council" ||
+                m == "claude-haiku-5-5" || m == "gpt-6-luna" || m == "gemini-3.5-flash-lite" ||
                 m == "claude-sonnet-5-5" || m == "gpt-6.2-sol" -> m
             m.contains("haiku") -> "claude-haiku-5-5"
             m.contains("luna") || m.startsWith("gpt-4.1-mini") || m.startsWith("gpt-4o-mini") -> "gpt-6-luna"
@@ -209,13 +204,16 @@ object AiTextCleaner {
             m.contains("gemini-3.5") || m.startsWith("gemini-2.5-flash") -> "gemini-3.5-flash-lite"
             m.startsWith("gemini-2.5-pro") -> "claude-sonnet-5-5"
             isRetiredOrLockedModel(m) -> "claude-haiku-5-5"
-            else -> "claude-haiku-5-5"
+            else -> "auto"
         }
     }
 
     fun friendlyModelName(modelId: String): String {
         val m = modelId.lowercase().trim()
         return when {
+            m == "auto" -> "Otomatis · 3-Cortex"
+            m == "council" -> "Sidang 3-Cortex"
+            m.contains("claude-haiku-5-5") && m.contains("gpt-6-luna") -> "Micro-Council (Haiku + Luna)"
             m.contains("claude-haiku-5-5") -> "Claude Haiku 5.5"
             m.contains("gpt-6-luna") -> "GPT-6 Luna"
             m.contains("gemini-3.5-flash-lite") -> "Gemini 3.5 Flash-Lite"
@@ -229,13 +227,14 @@ object AiTextCleaner {
             m.startsWith("gemini-2.5") -> "$modelId (Retired Dec 2026)"
             m.contains("claude-sonnet-4") -> "Claude Sonnet 4 (Legacy)"
             m.startsWith("gpt-4") -> "$modelId (Legacy)"
-            else -> modelId.substringAfterLast('/')
+            else -> modelId.substringAfterLast('/').ifBlank { "3-Cortex Smart" }
         }
     }
 
     fun providerOfModel(modelId: String): String {
         val m = modelId.lowercase()
         return when {
+            m == "auto" || m == "council" -> "nexus_smart"
             m.contains("claude") -> "claude"
             m.contains("gpt-") || m.contains("o1") || m.contains("o3") || m.contains("o4") -> "openai"
             m.contains("gemini") -> "gemini"
@@ -244,11 +243,14 @@ object AiTextCleaner {
         }
     }
 
-    /**
-     * Exact Tri-Core Nexus v1.2 Cost Accounting including Prompt Cache Read Discount (`90%-95%` off cached prefix!):
-     * - `promptTokens` = total input tokens (uncached + cached)
-     * - `cachedPromptTokens` = subset of `promptTokens` served from prompt cache (`0.1x` on Tier 1, `0.05x` on Tier 2)
-     */
+    fun formatMemoryBadge(saved: Boolean, ops: List<String> = emptyList()): String? {
+        if (!saved) return null
+        val first = ops.firstOrNull().orEmpty()
+        val vMatch = Regex(""":v(\d+)""").find(first)
+        val ver = vMatch?.groupValues?.getOrNull(1)
+        return if (ver != null) "Tersimpan di Memori Global · v$ver" else "Tersimpan di Memori Global"
+    }
+
     fun computeModelCostUsd(
         modelId: String,
         promptTokens: Int,
@@ -263,15 +265,14 @@ object AiTextCleaner {
 
         val (inPerM, cachedPerM, outPerM) = when {
             m.contains("@cf/") || m.contains("llama") -> Triple(0.0, 0.0, 0.0)
-            m.contains("gemini-3.5-flash-lite") -> Triple(0.0, 0.0, 0.0) // Free Tier Tier-0
+            m.contains("gemini-3.5-flash-lite") -> Triple(0.0, 0.0, 0.0)
             m.contains("claude-haiku-5-5") -> Triple(0.10, 0.01, 0.50)
             m.contains("gpt-6-luna") -> Triple(0.10, 0.01, 0.50)
-            m.contains("claude-sonnet-5-5") -> Triple(2.00, 0.10, 10.00)
+            m.contains("claude-sonnet-5-5") || m == "council" -> Triple(2.00, 0.10, 10.00)
             m.contains("gpt-6.2-sol") -> Triple(2.00, 0.10, 10.00)
             m.contains("gemini-3.8-flash") -> Triple(0.30, 0.03, 2.50)
             m.contains("opus-5-5") -> Triple(4.00, 0.40, 20.00)
             m.contains("fable-5-2") || m.contains("gpt-6.2-astra") -> Triple(8.00, 0.80, 40.00)
-            // Legacy fallbacks if older audit log rows exist
             m.contains("claude-sonnet-4") -> Triple(3.00, 0.30, 15.00)
             m.contains("claude") && m.contains("haiku") -> Triple(0.10, 0.01, 0.50)
             m.contains("gpt-4.1-mini") || m.contains("gpt-4o-mini") -> Triple(0.15, 0.02, 0.60)
@@ -301,7 +302,8 @@ object AiTextCleaner {
             "tidur", "hrv", "rhr", "detak", "jantung", "lari", "tenis", "olahraga", "latihan",
             "lemas", "capek", "lelah", "pulih", "kesiapan", "readiness", "pace", "cuaca",
             "langkah", "kalori", "stres", "stress", "kopi", "kafein", "lab", "mcu", "kolesterol",
-            "garmin", "trimp", "vo2", "acwr", "ctl", "atl", "tsb", "badan", "fisik", "sehat", "sakit"
+            "garmin", "trimp", "vo2", "acwr", "ctl", "atl", "tsb", "badan", "fisik", "sehat", "sakit",
+            "sepeda", "renang", "trail", "jadwal"
         )
         return keywords.any { q.contains(it) }
     }

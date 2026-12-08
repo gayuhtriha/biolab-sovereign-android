@@ -18,6 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import id.gayuh.biolab.BuildConfig
 import id.gayuh.biolab.data.AiTextCleaner
 import id.gayuh.biolab.data.EcosystemMonitoringSnapshot
 import id.gayuh.biolab.data.Fmt
@@ -41,7 +42,8 @@ fun MonitoringDashboardTab(
     onResetTokenCounters: () -> Unit,
     onClearLocalLogs: () -> Unit,
     onOpenGitHubReleases: () -> Unit,
-    onOpenApiKeyVault: () -> Unit
+    onOpenApiKeyVault: () -> Unit,
+    onOpenGlobalMemoryExplorer: () -> Unit = {}
 ) {
     val p = LocalLiquidPalette.current
     val hasRetiredOrLockedModel = snapshot.frontierModels.any {
@@ -50,7 +52,7 @@ fun MonitoringDashboardTab(
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
 
-        // 1. DIAGNOSTICS & CONNECTION HEALTH
+        // 1. DIAGNOSTICS & GLOBAL VECTOR MEMORY HEALTH
         GlassCard(padding = PaddingValues(18.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -58,24 +60,27 @@ fun MonitoringDashboardTab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Diagnostik Koneksi & Error",
+                    text = "Diagnostik Ekosistem & Memori Global",
                     color = p.textPrimary,
                     fontSize = 15.5.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
                 )
                 UiPill(
-                    text = if (snapshot.diagnosticIssues.isEmpty()) "0 Error Aktif ✓" else "${snapshot.diagnosticIssues.size} Atensi",
+                    text = if (snapshot.diagnosticIssues.isEmpty()) "0 Error Aktif" else "${snapshot.diagnosticIssues.size} Atensi",
                     tone = if (snapshot.diagnosticIssues.isEmpty()) SemanticTone.RECOVERY else SemanticTone.CONTEXT
                 )
             }
             Spacer(Modifier.height(8.dp))
             if (snapshot.diagnosticIssues.isEmpty()) {
                 Text(
-                    text = "Seluruh endpoint BioLab (/actions), Tri-Core Nexus v1.2, Open-Meteo Live, Cron Worker, dan Cloud Vault aktif normal.",
+                    text = "Seluruh endpoint BioLab (/actions), Sovereign Global Vector Memory v1.5.0 (${snapshot.supabase.habitsCount} kanon, ${snapshot.supabase.entitiesCount} vektor 1024-d), Open-Meteo Live, dan Cron Worker aktif normal.",
                     color = p.textSecondary,
                     fontSize = 12.sp,
                     lineHeight = 17.5.sp
                 )
+                Spacer(Modifier.height(9.dp))
+                UiPill(text = "Buka Brankas Memori Vektor Global ↗", selected = true, onClick = onOpenGlobalMemoryExplorer)
             } else {
                 snapshot.diagnosticIssues.forEach { err ->
                     WhisperBox(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
@@ -98,7 +103,7 @@ fun MonitoringDashboardTab(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Telemetri AI v1.2 & Infrastruktur",
+                        text = "Telemetri AI v1.5.0 & Infrastruktur",
                         color = p.textPrimary,
                         fontSize = 16.5.sp,
                         fontWeight = FontWeight.SemiBold
@@ -125,34 +130,34 @@ fun MonitoringDashboardTab(
                 MinimalMetricBox(
                     label = "Kecepatan",
                     value = if (snapshot.liveStreamTokensPerSec > 0) "${Fmt.dec1(snapshot.liveStreamTokensPerSec)} tok/d" else "Siaga",
-                    sub = if (snapshot.lastTurnTtfbMs > 0) "TTFB ${snapshot.lastTurnTtfbMs} ms" else "Gate <2 ms",
+                    sub = if (snapshot.lastTurnTtfbMs > 0) "TTFB ${snapshot.lastTurnTtfbMs} ms" else "Smart 5-Tier",
                     modifier = Modifier.weight(1f)
                 )
                 MinimalMetricBox(
                     label = "Supabase SG",
                     value = if (snapshot.supabase.rttMs > 0) "${snapshot.supabase.rttMs} ms" else "—",
-                    sub = if (snapshot.supabase.reachable) "ap-southeast-1" else "Periksa",
+                    sub = "${snapshot.supabase.habitsCount} kanon · ${snapshot.supabase.entitiesCount} vec",
                     modifier = Modifier.weight(1f)
                 )
                 MinimalMetricBox(
                     label = "Cloudflare WSS",
-                    value = if (snapshot.cloudflare.wssConnected) "${snapshot.cloudflare.wssRttMs} ms" else "Direct v1.2",
-                    sub = if (snapshot.cloudflare.wssConnected) "v1.2 Cached" else "Fast-Lane",
+                    value = if (snapshot.cloudflare.wssConnected) "${snapshot.cloudflare.wssRttMs} ms" else "HTTP v1.5",
+                    sub = if (snapshot.cloudflare.wssConnected) "v1.5 Live" else "Global Vector",
                     modifier = Modifier.weight(1f)
                 )
             }
         }
 
-        // 3. ACTIVE AI SPECIALIST ROSTER (v1.2)
+        // 3. ACTIVE AI SPECIALIST ROSTER (v1.5.0)
         GlassCard(padding = PaddingValues(18.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Spesialis AI & Routing v1.2", color = p.textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("Spesialis AI & Smart Router v1.5.0", color = p.textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
                 UiPill(
-                    text = if (unhingedFreeMode) "Mode Bebas ✓" else "Fokus Data",
+                    text = if (unhingedFreeMode) "Mode Bebas" else "Fokus Data",
                     tone = if (unhingedFreeMode) SemanticTone.RECOVERY else SemanticTone.SPORT
                 )
             }
@@ -163,11 +168,7 @@ fun MonitoringDashboardTab(
                 role = "Model Pilihan Utama",
                 friendlyName = AiTextCleaner.friendlyModelName(preferredModelId),
                 rawId = preferredModelId,
-                desc = if (vault.getLocalProviderKey(AiTextCleaner.providerOfModel(preferredModelId)).isNotEmpty()) {
-                    "Direct v1.2 Fast-Lane + Static Prompt Cache aktif"
-                } else {
-                    "Cloud Vault Tri-Core Nexus v1.2"
-                }
+                desc = "Terhubung ke Sovereign Global Vector Memory v1.5.0"
             )
             Spacer(Modifier.height(8.dp))
             CleanModelRow(
@@ -181,7 +182,7 @@ fun MonitoringDashboardTab(
                 role = "Spesialis Kuantitatif & JSON (Tier 1B)",
                 friendlyName = AiTextCleaner.friendlyModelName(snapshot.activeRoster.criticModel),
                 rawId = snapshot.activeRoster.criticModel,
-                desc = "Angka HRV/TRIMP, finansial & audit · Cache 0,1x"
+                desc = "Angka HRV/TRIMP, finansial & ekstraksi MCU · Cache 0,1x"
             )
             Spacer(Modifier.height(8.dp))
             CleanModelRow(
@@ -198,13 +199,13 @@ fun MonitoringDashboardTab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (hasRetiredOrLockedModel) "Terdeteksi model legacy aktif di Supabase" else "Katalog Model Supabase v1.2",
+                    text = if (hasRetiredOrLockedModel) "Terdeteksi model legacy aktif di Supabase" else "Katalog Model Supabase v1.5.0",
                     color = if (hasRetiredOrLockedModel) p.amberContext else p.textMuted,
                     fontSize = 11.3.sp,
                     modifier = Modifier.weight(1f)
                 )
                 UiPill(
-                    text = "Sinkronkan Prioritas v1.2",
+                    text = "Optimalkan Routing",
                     selected = hasRetiredOrLockedModel,
                     onClick = onOptimizeModelRouting
                 )
@@ -243,7 +244,7 @@ fun MonitoringDashboardTab(
             }
         }
 
-        // 4. V1.2 TOKEN, PROMPT CACHE & $10 BALANCE RUNWAY ACCOUNTING
+        // 4. TOKEN, PROMPT CACHE & $10 BALANCE RUNWAY ACCOUNTING
         GlassCard(padding = PaddingValues(18.dp)) {
             val sessionTotal = snapshot.sessionPromptTokens + snapshot.sessionCompletionTokens
             val cumulativeTotal = snapshot.total24hPromptTokens + snapshot.total24hCompletionTokens
@@ -256,7 +257,7 @@ fun MonitoringDashboardTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Tabel Biaya v1.2 & Akuntansi Token", color = p.textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("Akuntansi Biaya & Prompt Cache", color = p.textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (cumulativeTotal > 0) {
                         UiPill(text = "Reset", onClick = onResetTokenCounters)
@@ -284,9 +285,8 @@ fun MonitoringDashboardTab(
 
             Spacer(Modifier.height(12.dp))
 
-            // Official v1.2 5-Model Specialist Pricing & $10 Runway Table
             Text(
-                text = "Tarif Resmi Model v1.2 & Ketahanan Saldo $10",
+                text = "Tarif Resmi Spesialis & Ketahanan Saldo $10",
                 color = p.textPrimary,
                 fontSize = 12.8.sp,
                 fontWeight = FontWeight.SemiBold
@@ -335,52 +335,6 @@ fun MonitoringDashboardTab(
                     }
                 }
             }
-
-            Spacer(Modifier.height(6.dp))
-
-            // Live Provider Key & Token Counter Status
-            val coreProviders = listOf(
-                Triple("claude", "Anthropic Claude (Haiku 5.5 & Sonnet 5.5)", "Tier 1A $0,10/$0,50 · Cache $0,01"),
-                Triple("openai", "OpenAI Platform (GPT-6 Luna & 6.2 Sol)", "Tier 1B $0,10/$0,50 · Cache $0,01"),
-                Triple("gemini", "Google Gemini (3.5 Flash-Lite Tier 0)", "Free Tier Rp 0 · 10M TPM")
-            )
-            coreProviders.forEach { (provKey, title, rateNote) ->
-                val cloudRow = snapshot.providerQuotas.find { it.provider.equals(provKey, ignoreCase = true) }
-                val inCloud = cloudRow?.hasEncryptedKey == true
-                val inLocal = vault.getLocalProviderKey(provKey).isNotEmpty()
-                val usedTok = vault.getProviderTotalTokens(provKey)
-
-                WhisperBox(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    padding = PaddingValues(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(title, color = p.textPrimary, fontSize = 12.4.sp, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                text = "Pemakaian: ${Fmt.intId(usedTok)} tok · $rateNote",
-                                color = p.textMuted,
-                                fontSize = 10.8.sp
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        val badgeLbl = when {
-                            inLocal && inCloud -> "Direct + Cloud ✓"
-                            inCloud -> "Cloud Vault ✓"
-                            inLocal -> "Direct Aktif ✓"
-                            else -> "Belum Diisi"
-                        }
-                        UiPill(
-                            text = badgeLbl,
-                            tone = if (inCloud || inLocal) SemanticTone.RECOVERY else SemanticTone.CONTEXT
-                        )
-                    }
-                }
-            }
         }
 
         // 5. SUPABASE & CLOUDFLARE INFRASTRUCTURE
@@ -405,8 +359,8 @@ fun MonitoringDashboardTab(
             )
             Spacer(Modifier.height(8.dp))
             CleanInfraRow(
-                title = "Supabase Postgres (ap-southeast-1)",
-                sub = "${sb.projectRef} · Vault ${if (sb.vaultUnlocked) "Terbuka (${sb.providersEncryptedCount} key)" else "Siaga"}",
+                title = "Supabase Postgres + pgvector 1024-d",
+                sub = "${sb.projectRef} · ${sb.habitsCount} kanon + ${sb.entitiesCount} vektor aktif",
                 badge = if (sb.rttMs > 0) "${sb.rttMs} ms" else "Cek",
                 ok = sb.reachable
             )
@@ -419,7 +373,7 @@ fun MonitoringDashboardTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Log Putaran AI v1.2 (WIB)", color = p.textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("Log Putaran AI v1.5.0 (WIB)", color = p.textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
                 if (snapshot.turnLedger.isNotEmpty()) {
                     UiPill(text = "Bersihkan", onClick = onClearLocalLogs)
                 }
@@ -469,7 +423,7 @@ fun MonitoringDashboardTab(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Pembaruan Aplikasi (GitHub)", color = p.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-                    Text("$githubRepoSlug · v1.5.1", color = p.textMuted, fontSize = 11.2.sp, fontFamily = FontFamily.Monospace)
+                    Text("$githubRepoSlug · v${BuildConfig.VERSION_NAME}", color = p.textMuted, fontSize = 11.2.sp, fontFamily = FontFamily.Monospace)
                 }
                 UiPill(text = "Cek Rilis", selected = true, onClick = onOpenGitHubReleases)
             }

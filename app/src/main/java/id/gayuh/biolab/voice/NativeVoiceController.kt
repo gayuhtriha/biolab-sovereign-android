@@ -1,8 +1,17 @@
 package id.gayuh.biolab.voice
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -30,11 +39,12 @@ data class TtsSpeakerOption(
 )
 
 /**
- * Low-Latency Native Android Neural Voice & Frame-Locked TTS Controller (`v1.5.0`):
- * - Cuts speech-end silence lag from ~2.5s down to ~800ms + supports 0ms Tap-to-Send while listening!
- * - Rescues captured partial transcript if SpeechRecognizer ends with timeout/error instead of silently dropping!
- * - Strips all `logger { ... }` JSON & raw Markdown (`**`) BEFORE speaking, and synchronizes teleprompter text
- *   strictly inside `UtteranceProgressListener.onStart(utteranceId)`!
+ * Hardened Low-Latency Native Android Neural Voice & Frame-Locked TTS Controller (`v1.8.0`):
+ * - Requests `AudioFocusRequest` (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`) before TTS/Mic and abandons cleanly on idle.
+ * - Registers `AudioManager.ACTION_AUDIO_BECOMING_NOISY` so TTS stops immediately if TWS/earphones disconnect.
+ * - Stops TTS & Mic cleanly on `onAppBackgrounded()` (`Activity.onStop`).
+ * - Enforces `220 ms` debounce on mic taps and runs `SpeechRecognizer` strictly on `Looper.getMainLooper()`.
+ * - Supports `handsFreeAutoListen` continuous conversation loop inside Live Voice Sanctuary.
  */
 class NativeVoiceController(
     private val context: Context,
@@ -42,6 +52,14 @@ class NativeVoiceController(
     private val onFinalSpokenTranscript: (String) -> Unit,
     private val onBargeInTriggered: () -> Unit
 ) {
+    private val appCtx = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var noisyReceiverRegistered = false
+    private var lastMicActionUptimeMs = 0L
+    private var sanctuaryActive = false
+
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var speechRecognizer: SpeechRecognizer? = null
@@ -65,6 +83,9 @@ class NativeVoiceController(
     private val _ttsMuted = MutableStateFlow(false)
     val ttsMuted: StateFlow<Boolean> = _ttsMuted.asStateFlow()
 
+    private val _handsFreeAutoListen = MutableStateFlow(true)
+    val handsFreeAutoListen: StateFlow<Boolean> = _handsFreeAutoListen.asStateFlow()
+
     private val _availableSpeakers = MutableStateFlow<List<TtsSpeakerOption>>(emptyList())
     val availableSpeakers: StateFlow<List<TtsSpeakerOption>> = _availableSpeakers.asStateFlow()
 
@@ -77,12 +98,96 @@ class NativeVoiceController(
     private val _speechPitch = MutableStateFlow(vault.ttsPitch)
     val speechPitch: StateFlow<Float> = _speechPitch.asStateFlow()
 
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                stopSpeakingAndListeningImmediately()
+            }
+        }
+    }
+
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                stopSpeakingAndListeningImmediately()
+            }
+        }
+    }
+
     init {
+        registerNoisyReceiverSafely()
         initTts()
     }
 
+    private fun registerNoisyReceiverSafely() {
+        if (noisyReceiverRegistered) return
+        runCatching {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appCtx.registerReceiver(becomingNoisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                appCtx.registerReceiver(becomingNoisyReceiver, filter)
+            }
+            noisyReceiverRegistered = true
+        }
+    }
+
+    private fun requestTransientAudioFocus() {
+        runCatching {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener(audioFocusChangeListener, mainHandler)
+                .build()
+            audioFocusRequest = req
+            audioManager?.requestAudioFocus(req)
+        }
+    }
+
+    private fun abandonTransientAudioFocus() {
+        runCatching {
+            audioFocusRequest?.let { audioManager?.abandonAudioFocusRequest(it) }
+            audioFocusRequest = null
+        }
+    }
+
+    fun setSanctuaryActive(active: Boolean) {
+        sanctuaryActive = active
+        if (!active) {
+            stopSpeakingAndListeningImmediately()
+        }
+    }
+
+    fun toggleHandsFreeAutoListen() {
+        _handsFreeAutoListen.value = !_handsFreeAutoListen.value
+    }
+
+    fun onAppBackgrounded() {
+        stopSpeakingAndListeningImmediately()
+    }
+
+    private fun stopSpeakingAndListeningImmediately() {
+        mainHandler.removeCallbacksAndMessages(null)
+        runCatching { tts?.stop() }
+        utteranceMap.clear()
+        activeQueuedUtterances.set(0)
+        mainHandler.post {
+            runCatching { speechRecognizer?.cancel() }
+        }
+        abandonTransientAudioFocus()
+        _voiceAmplitude.value = 0f
+        _spokenTeleprompterSentence.value = ""
+        if (_orbMode.value != VoiceOrbMode.IDLE) {
+            _orbMode.value = VoiceOrbMode.IDLE
+        }
+    }
+
     private fun initTts() {
-        tts = TextToSpeech(context.applicationContext) { status ->
+        tts = TextToSpeech(appCtx) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 val idLocale = Locale("id", "ID")
                 val res = tts?.setLanguage(idLocale)
@@ -95,7 +200,6 @@ class NativeVoiceController(
                     override fun onStart(utteranceId: String?) {
                         _orbMode.value = VoiceOrbMode.SPEAKING
                         _voiceAmplitude.value = 0.65f
-                        // Frame-locked sync: update active sentence ONLY when audio actually starts playing it!
                         if (utteranceId != null) {
                             utteranceMap[utteranceId]?.let { exactSentence ->
                                 _spokenTeleprompterSentence.value = exactSentence
@@ -104,13 +208,23 @@ class NativeVoiceController(
                     }
 
                     override fun onDone(utteranceId: String?) {
+                        val isPreview = utteranceId == "biolab_voice_preview"
                         if (utteranceId != null) utteranceMap.remove(utteranceId)
                         val remaining = activeQueuedUtterances.decrementAndGet().coerceAtLeast(0)
                         activeQueuedUtterances.set(remaining)
                         if (remaining == 0) {
                             _voiceAmplitude.value = 0f
+                            _spokenTeleprompterSentence.value = ""
+                            abandonTransientAudioFocus()
                             if (_orbMode.value == VoiceOrbMode.SPEAKING) {
                                 _orbMode.value = VoiceOrbMode.IDLE
+                            }
+                            if (!isPreview && sanctuaryActive && _handsFreeAutoListen.value && !_ttsMuted.value) {
+                                mainHandler.postDelayed({
+                                    if (sanctuaryActive && _orbMode.value == VoiceOrbMode.IDLE && _handsFreeAutoListen.value) {
+                                        startListeningIndonesian(bypassDebounce = true)
+                                    }
+                                }, 450L)
                             }
                         }
                     }
@@ -119,6 +233,7 @@ class NativeVoiceController(
                     override fun onError(utteranceId: String?) {
                         if (utteranceId != null) utteranceMap.remove(utteranceId)
                         activeQueuedUtterances.set(0)
+                        abandonTransientAudioFocus()
                         _voiceAmplitude.value = 0f
                         _orbMode.value = VoiceOrbMode.IDLE
                     }
@@ -206,6 +321,7 @@ class NativeVoiceController(
     fun previewVoiceSample() {
         if (!ttsReady) return
         _ttsMuted.value = false
+        requestTransientAudioFocus()
         tts?.setSpeechRate(_speechRate.value)
         tts?.setPitch(_speechPitch.value)
         val sample = "Halo Gayuh, suara penutur siap digunakan dengan respons cepat dan ringkas."
@@ -221,6 +337,7 @@ class NativeVoiceController(
             tts?.stop()
             utteranceMap.clear()
             activeQueuedUtterances.set(0)
+            abandonTransientAudioFocus()
             _voiceAmplitude.value = 0f
             if (_orbMode.value == VoiceOrbMode.SPEAKING) _orbMode.value = VoiceOrbMode.IDLE
         }
@@ -237,6 +354,7 @@ class NativeVoiceController(
         if (_orbMode.value == VoiceOrbMode.THINKING && activeQueuedUtterances.get() == 0) {
             _orbMode.value = VoiceOrbMode.IDLE
             _voiceAmplitude.value = 0f
+            abandonTransientAudioFocus()
         }
     }
 
@@ -245,10 +363,12 @@ class NativeVoiceController(
             if (_orbMode.value == VoiceOrbMode.THINKING) _orbMode.value = VoiceOrbMode.IDLE
             return
         }
-        // Sanitize completely: strip logger { ... }, JSON, and Markdown ** before TTS!
         val clean = AiTextCleaner.toNaturalSpokenIndonesian(rawSentence)
         if (clean.length < 2) return
 
+        if (utteranceIndex == 0) {
+            requestTransientAudioFocus()
+        }
         tts?.setSpeechRate(_speechRate.value)
         tts?.setPitch(_speechPitch.value)
         val uttId = "utt_${System.currentTimeMillis()}_$utteranceIndex"
@@ -263,9 +383,17 @@ class NativeVoiceController(
         tts?.speak(clean, queueMode, null, uttId)
     }
 
+    private fun passesMicDebounce(bypass: Boolean): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (!bypass && now - lastMicActionUptimeMs < 220L) return false
+        lastMicActionUptimeMs = now
+        return true
+    }
+
     fun finishListeningAndSubmitNow() {
+        if (!passesMicDebounce(false)) return
         if (_orbMode.value == VoiceOrbMode.LISTENING) {
-            runCatching { speechRecognizer?.stopListening() }
+            mainHandler.post { runCatching { speechRecognizer?.stopListening() } }
             val captured = _livePartialTranscript.value.trim()
             if (!submittedInCurrentSession && captured.isNotEmpty() && captured != "Mendengarkan...") {
                 submittedInCurrentSession = true
@@ -277,16 +405,13 @@ class NativeVoiceController(
     }
 
     fun bargeInStop() {
-        tts?.stop()
-        utteranceMap.clear()
-        activeQueuedUtterances.set(0)
-        runCatching { speechRecognizer?.cancel() }
-        _voiceAmplitude.value = 0f
-        _orbMode.value = VoiceOrbMode.IDLE
+        if (!passesMicDebounce(false)) return
+        stopSpeakingAndListeningImmediately()
         onBargeInTriggered()
     }
 
-    fun startListeningIndonesian() {
+    fun startListeningIndonesian(bypassDebounce: Boolean = false) {
+        if (!passesMicDebounce(bypassDebounce)) return
         if (_orbMode.value == VoiceOrbMode.SPEAKING || _orbMode.value == VoiceOrbMode.THINKING) {
             tts?.stop()
             utteranceMap.clear()
@@ -294,96 +419,105 @@ class NativeVoiceController(
             onBargeInTriggered()
         }
 
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+        if (!SpeechRecognizer.isRecognitionAvailable(appCtx)) {
             _livePartialTranscript.value = "Pengenal suara tidak tersedia di perangkat ini."
             return
         }
 
+        requestTransientAudioFocus()
         submittedInCurrentSession = false
         _livePartialTranscript.value = ""
 
-        runCatching {
-            if (speechRecognizer == null) {
-                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context)
-            }
-            speechRecognizer?.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {
-                    _orbMode.value = VoiceOrbMode.LISTENING
-                    _livePartialTranscript.value = ""
+        mainHandler.post {
+            runCatching {
+                if (speechRecognizer == null) {
+                    speechRecognizer = SpeechRecognizer.createSpeechRecognizer(appCtx)
                 }
+                speechRecognizer?.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        _orbMode.value = VoiceOrbMode.LISTENING
+                        _livePartialTranscript.value = ""
+                    }
 
-                override fun onBeginningOfSpeech() {
-                    _orbMode.value = VoiceOrbMode.LISTENING
-                }
+                    override fun onBeginningOfSpeech() {
+                        _orbMode.value = VoiceOrbMode.LISTENING
+                    }
 
-                override fun onRmsChanged(rmsdB: Float) {
-                    val norm = ((rmsdB + 2f) / 12f).coerceIn(0.08f, 1.0f)
-                    _voiceAmplitude.value = norm
-                }
+                    override fun onRmsChanged(rmsdB: Float) {
+                        val norm = ((rmsdB + 2f) / 12f).coerceIn(0.08f, 1.0f)
+                        _voiceAmplitude.value = norm
+                    }
 
-                override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
 
-                override fun onEndOfSpeech() {
-                    _voiceAmplitude.value = 0.22f
-                    _orbMode.value = VoiceOrbMode.THINKING
-                }
-
-                override fun onError(error: Int) {
-                    // Rescue partial transcript if user actually spoke before silence/network error!
-                    val rescued = _livePartialTranscript.value.trim()
-                    if (!submittedInCurrentSession && rescued.split(" ").size >= 2) {
-                        submittedInCurrentSession = true
+                    override fun onEndOfSpeech() {
+                        _voiceAmplitude.value = 0.22f
                         _orbMode.value = VoiceOrbMode.THINKING
-                        onFinalSpokenTranscript(rescued)
-                    } else {
-                        _voiceAmplitude.value = 0f
-                        _orbMode.value = VoiceOrbMode.IDLE
                     }
-                }
 
-                override fun onResults(results: Bundle?) {
-                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()?.trim().orEmpty()
-                        .ifEmpty { _livePartialTranscript.value.trim() }
-
-                    if (!submittedInCurrentSession && spoken.isNotEmpty()) {
-                        submittedInCurrentSession = true
-                        _livePartialTranscript.value = spoken
-                        _orbMode.value = VoiceOrbMode.THINKING
-                        _voiceAmplitude.value = 0.25f
-                        onFinalSpokenTranscript(spoken)
-                    } else if (!submittedInCurrentSession) {
-                        _voiceAmplitude.value = 0f
-                        _orbMode.value = VoiceOrbMode.IDLE
+                    override fun onError(error: Int) {
+                        val rescued = _livePartialTranscript.value.trim()
+                        if (!submittedInCurrentSession && rescued.split(" ").size >= 2) {
+                            submittedInCurrentSession = true
+                            _orbMode.value = VoiceOrbMode.THINKING
+                            onFinalSpokenTranscript(rescued)
+                        } else {
+                            abandonTransientAudioFocus()
+                            _voiceAmplitude.value = 0f
+                            _orbMode.value = VoiceOrbMode.IDLE
+                        }
                     }
-                }
 
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val partial = partialResults
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()?.trim().orEmpty()
-                    if (partial.isNotEmpty()) {
-                        _livePartialTranscript.value = partial
+                    override fun onResults(results: Bundle?) {
+                        val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()?.trim().orEmpty()
+                            .ifEmpty { _livePartialTranscript.value.trim() }
+
+                        if (!submittedInCurrentSession && spoken.isNotEmpty()) {
+                            submittedInCurrentSession = true
+                            _livePartialTranscript.value = spoken
+                            _orbMode.value = VoiceOrbMode.THINKING
+                            _voiceAmplitude.value = 0.25f
+                            onFinalSpokenTranscript(spoken)
+                        } else if (!submittedInCurrentSession) {
+                            abandonTransientAudioFocus()
+                            _voiceAmplitude.value = 0f
+                            _orbMode.value = VoiceOrbMode.IDLE
+                        }
                     }
+
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val partial = partialResults
+                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()?.trim().orEmpty()
+                        if (partial.isNotEmpty()) {
+                            _livePartialTranscript.value = partial
+                        }
+                    }
+
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
                 }
-
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
-
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                // Cut silence lag from ~2.5s down to crisp ~800ms!
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
+                speechRecognizer?.startListening(intent)
             }
-            speechRecognizer?.startListening(intent)
         }
     }
 
     fun release() {
+        mainHandler.removeCallbacksAndMessages(null)
+        if (noisyReceiverRegistered) {
+            runCatching { appCtx.unregisterReceiver(becomingNoisyReceiver) }
+            noisyReceiverRegistered = false
+        }
+        abandonTransientAudioFocus()
         runCatching {
             speechRecognizer?.destroy()
             speechRecognizer = null

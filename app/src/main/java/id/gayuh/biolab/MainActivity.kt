@@ -37,6 +37,7 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         requestHighRefreshRate120Hz()
+        handleIncomingIntakeIntent(intent)
 
         setContent {
             BiolabSovereignApp(
@@ -48,6 +49,29 @@ class MainActivity : FragmentActivity() {
                 onOpenDownloadedPdf = { uriStr -> openDownloadedPdfUri(uriStr) },
                 onShareDownloadedPdf = { uriStr -> shareDownloadedPdfUri(uriStr) }
             )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntakeIntent(intent)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.onAppBackgrounded()
+    }
+
+    private fun handleIncomingIntakeIntent(incoming: Intent?) {
+        if (incoming == null) return
+        val cachedPath = incoming.getStringExtra(ShareIntakeActivity.EXTRA_CACHED_FILE_PATH)
+        val mime = incoming.getStringExtra(ShareIntakeActivity.EXTRA_CACHED_MIME).orEmpty()
+        val rawText = incoming.getStringExtra(ShareIntakeActivity.EXTRA_SHARED_RAW_TEXT).orEmpty()
+        if (!cachedPath.isNullOrBlank() || rawText.isNotBlank()) {
+            viewModel.handleSharedLabOrDocumentIntake(cachedPath, mime, rawText)
+            incoming.removeExtra(ShareIntakeActivity.EXTRA_CACHED_FILE_PATH)
+            incoming.removeExtra(ShareIntakeActivity.EXTRA_SHARED_RAW_TEXT)
         }
     }
 

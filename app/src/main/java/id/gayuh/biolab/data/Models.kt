@@ -2,6 +2,7 @@ package id.gayuh.biolab.data
 
 import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
 enum class LiquidThemeMode { PEARL_DARK, PEARL_LIGHT }
@@ -69,7 +70,22 @@ data class Baseline28Window(
 )
 
 @Immutable
+data class SimulatorScenarioCell(
+    val loadKey: String,
+    val loadLabel: String,
+    val sleepHours: Double,
+    val tsbTomorrow: Double,
+    val acwrTomorrow: Double,
+    val readinessCapTomorrow: Int,
+    val zoneTomorrow: String
+)
+
+@Immutable
 data class ServerPhysiologyOverrides(
+    val readinessScore: Int? = null,
+    val readinessZone: String? = null,
+    val readinessReason: String? = null,
+    val readinessDirection: String? = null,
     val ctl: Int? = null,
     val atl: Int? = null,
     val tsb: Int? = null,
@@ -79,7 +95,55 @@ data class ServerPhysiologyOverrides(
     val nadirHrBpm: Int? = null,
     val hrvCvPct: Double? = null,
     val lnRmssd: Double? = null,
-    val sleepDebtHours: Double? = null
+    val sleepDebtHours: Double? = null,
+    val simulatorMatrix: List<SimulatorScenarioCell> = emptyList()
+)
+
+@Immutable
+data class GlobalVaultHabitItem(
+    val id: String,
+    val domainScope: String,
+    val rawStatement: String,
+    val cleanFact: String,
+    val topicKey: String,
+    val version: Int,
+    val pinned: Boolean,
+    val confidence: Double
+)
+
+@Immutable
+data class GlobalVaultVectorItem(
+    val id: String,
+    val category: String,
+    val title: String,
+    val summary: String
+)
+
+@Immutable
+data class GlobalVaultSnapshotState(
+    val isLoading: Boolean = false,
+    val summaryLine: String = "Ketuk Segarkan untuk memuat Brankas Memori Vektor Global v1.5.0",
+    val statusMessage: String = "",
+    val habits: List<GlobalVaultHabitItem> = emptyList(),
+    val vectors: List<GlobalVaultVectorItem> = emptyList()
+)
+
+@Immutable
+data class LabMcuExtractedDraft(
+    val id: String,
+    val date: String,
+    val parameter: String,
+    val valueText: String,
+    val referenceRange: String
+)
+
+@Immutable
+data class SharedLabIntakeState(
+    val isProcessing: Boolean = false,
+    val sourceFileName: String = "",
+    val r2Key: String? = null,
+    val statusMessage: String = "",
+    val drafts: List<LabMcuExtractedDraft> = emptyList()
 )
 
 @Immutable
@@ -355,7 +419,7 @@ data class ActiveCortexRoster(
     val scoutModel: String = "gemini-3.5-flash-lite",
     val fallbackEdgeModel: String = "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     val embeddingModel: String = "@cf/baai/bge-m3 (1024-dim)",
-    val protocol: String = "wss-3cortex-v1.2-cached"
+    val protocol: String = "wss-3cortex-v1.5-global-vector"
 )
 
 @Immutable
@@ -524,6 +588,7 @@ data class ChatTurnUiModel(
     val isStreaming: Boolean = false,
     val requiresVaultSetup: Boolean = false,
     val loggedContextTag: String? = null,
+    val memoryBadge: String? = null,
     val visualBlock: ChatVisualBlock? = null,
     val followUps: List<String> = emptyList(),
     val councilBadge: String? = null,
@@ -565,5 +630,7 @@ data class WsGenericIncoming(
     val prompt_tokens: Int? = null,
     val cached_tokens: Int? = null,
     val completion_tokens: Int? = null,
+    val memory_saved: Boolean? = null,
+    val memory_ops: JsonArray? = null,
     val message: String? = null
 )

@@ -27,8 +27,10 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 data class SyncOutcome(
@@ -57,12 +59,22 @@ class BiolabSyncRepository(
     private val vault: HardwareKeystoreVault,
     private val localStore: BiolabLocalStore
 ) {
+    companion object {
+        @Volatile
+        var latestRawDashboardJson: String = ""
+
+        private val HABIT_META_RE = Regex(
+            "^(\\[PINNED]\\s*)?(?:\\[topik:([^\\]]+)]\\s*)?(?:\\[v(\\d+)]\\s*)?(.*)$",
+            RegexOption.IGNORE_CASE
+        )
+    }
+
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(28, TimeUnit.SECONDS)
+        .readTimeout(32, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
@@ -139,9 +151,296 @@ class BiolabSyncRepository(
         }
     }
 
+    suspend fun uploadFileBytesToR2(bytes: ByteArray, fileName: String, mimeType: String): String? = withContext(Dispatchers.IO) {
+        if (!vault.hasAuthCredentials() || bytes.isEmpty()) return@withContext null
+        runCatching {
+            val preBody = buildJsonObject {
+                put("fileName", JsonPrimitive(fileName))
+                put("mimeType", JsonPrimitive(mimeType))
+                put("sizeBytes", JsonPrimitive(bytes.size))
+            }.toString()
+            val req = attachAuthHeaders(
+                Request.Builder()
+                    .url("${vault.nexusBaseUrl}/v1/presign-upload")
+                    .post(preBody.toRequestBody(jsonMedia)),
+                preBody
+            ).build()
+            val preJson = httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+            } ?: return@withContext null
+
+            val r2Key = preJson["r2Key"]?.jsonPrimitive?.content.orEmpty()
+            val uploadUrl = preJson["uploadUrl"]?.jsonPrimitive?.content.orEmpty()
+            val fallbackUrl = preJson["fallbackProxyUploadUrl"]?.jsonPrimitive?.content.orEmpty()
+            if (r2Key.isBlank()) return@withContext null
+
+            val media = mimeType.ifBlank { "application/octet-stream" }.toMediaType()
+            if (uploadUrl.isNotBlank()) {
+                val putOk = runCatching {
+                    val putReq = Request.Builder().url(uploadUrl).put(bytes.toRequestBody(media)).build()
+                    httpClient.newCall(putReq).execute().use { it.isSuccessful }
+                }.getOrDefault(false)
+                if (putOk) return@withContext r2Key
+            }
+            if (fallbackUrl.isNotBlank()) {
+                val proxyOk = runCatching {
+                    val putReq = attachAuthHeaders(
+                        Request.Builder().url(fallbackUrl).put(bytes.toRequestBody(media))
+                    ).build()
+                    httpClient.newCall(putReq).execute().use { it.isSuccessful }
+                }.getOrDefault(false)
+                if (proxyOk) return@withContext r2Key
+            }
+            null
+        }.getOrNull()
+    }
+
     /**
-     * Fetches official PDF metadata catalog from `getLaporanPdfUnduhan` on BioLab Web (`/actions`).
+     * Guardrail-compliant AI Lab MCU Draft Extractor (`FITUR-04`):
+     * - Extracts candidate biomarker lines ONLY into editable preview cards (`LabMcuExtractedDraft`).
+     * - NEVER writes unconfirmed lab numbers directly into `healthRecords`!
      */
+    suspend fun extractLabMcuDraftsViaAi(
+        dateIso: String,
+        fileName: String,
+        r2Key: String?,
+        rawTextSnippet: String
+    ): Pair<List<LabMcuExtractedDraft>, String> = withContext(Dispatchers.IO) {
+        if (!vault.hasAuthCredentials()) {
+            return@withContext emptyList<LabMcuExtractedDraft>() to "Isi token Cloud di Setelan untuk mengekstrak draf hasil Lab MCU."
+        }
+        val contextHint = buildString {
+            if (!r2Key.isNullOrBlank()) append("R2_OBJECT_KEY=$r2Key\n")
+            if (fileName.isNotBlank()) append("Berkas: $fileName\n")
+            if (rawTextSnippet.isNotBlank()) append("Isi teks:\n${rawTextSnippet.take(6000)}")
+        }
+        val prompt = """
+            Ekstrak daftar biomarker/parameter hasil pemeriksaan laboratorium (MCU) yang benar-benar tertulis pada dokumen/teks berikut.
+            ATURAN KERAS:
+            1. JANGAN PERNAH mengarang atau menebak angka biomarker apa pun yang tidak tertulis eksplisit!
+            2. Kembalikan HANYA baris berformat pipa: PARAMETER | NILAI_DAN_SATUAN | RENTANG_RUJUKAN
+            3. Jika tidak ada angka hasil lab yang terbaca jelas, kembalikan tepat satu kata: TIDAK_ADA_ANGKA_LAB
+            $contextHint
+        """.trimIndent()
+
+        val body = buildJsonObject {
+            put("prompt", JsonPrimitive(prompt))
+            put("question", JsonPrimitive(prompt))
+            put("preferred_model", JsonPrimitive("gpt-6-luna"))
+            put("surface", JsonPrimitive("incognito_zero_pii"))
+            put("unhinged", JsonPrimitive(false))
+            if (!r2Key.isNullOrBlank()) put("extra_context", JsonPrimitive("R2_OBJECT_KEY=$r2Key"))
+        }.toString()
+
+        runCatching {
+            val req = attachAuthHeaders(
+                Request.Builder()
+                    .url("${vault.nexusBaseUrl}/v1/biolab-chat")
+                    .post(body.toRequestBody(jsonMedia)),
+                body
+            ).build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@use emptyList<LabMcuExtractedDraft>() to "Server ekstraksi mengembalikan HTTP ${resp.code}."
+                }
+                val ans = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["answer"]
+                    ?.jsonPrimitive?.content.orEmpty()
+                if (ans.contains("TIDAK_ADA_ANGKA_LAB", ignoreCase = true) || ans.isBlank()) {
+                    val r2Info = if (!r2Key.isNullOrBlank()) " Berkas sudah tersimpan aman di Cloud R2 ($r2Key)." else ""
+                    return@use emptyList<LabMcuExtractedDraft>() to "Belum ditemukan baris angka biomarker otomatis.$r2Info Kamu bisa mengisi draf manual di bawah."
+                }
+                val drafts = ans.lines().mapNotNull { line ->
+                    val clean = line.trim().removePrefix("-").removePrefix("•").trim()
+                    val parts = clean.split("|").map { it.trim() }
+                    if (parts.size >= 2 && parts[0].length in 2..60 && parts[1].any { it.isDigit() }) {
+                        LabMcuExtractedDraft(
+                            id = UUID.randomUUID().toString().take(8),
+                            date = dateIso,
+                            parameter = parts[0].replace("**", ""),
+                            valueText = parts[1].replace("**", ""),
+                            referenceRange = parts.getOrNull(2)?.replace("**", "")?.ifBlank { "Hasil Lab MCU" } ?: "Hasil Lab MCU"
+                        )
+                    } else null
+                }
+                if (drafts.isEmpty()) {
+                    emptyList<LabMcuExtractedDraft>() to "Berkas diterima. Periksa atau tambahkan parameter MCU secara manual."
+                } else {
+                    drafts to "${drafts.size} draf biomarker siap ditinjau — periksa & ketuk Konfirmasi Simpan untuk mencatat ke BioLab."
+                }
+            }
+        }.getOrElse { e ->
+            emptyList<LabMcuExtractedDraft>() to "Kendala jaringan ekstraksi: ${e.message}"
+        }
+    }
+
+    suspend fun submitMorningPerceptionToCloud(date: String, rating1To5: Int): Boolean = withContext(Dispatchers.IO) {
+        if (vault.biolabSyncToken.isEmpty()) return@withContext false
+        runCatching {
+            val args = buildJsonObject {
+                put("tanggal", JsonPrimitive(date))
+                put("tipe", JsonPrimitive("perasaan_pagi"))
+                put("label", JsonPrimitive("Perasaan pagi $rating1To5/5"))
+                put("nilaiAngka", JsonPrimitive(rating1To5.coerceIn(1, 5)))
+                put("catatan", JsonPrimitive("Skor persepsi pagi $rating1To5/5 (detektor silent overreaching)"))
+                put("dikecualikan", JsonPrimitive(false))
+            }
+            val (code, _) = callBiolabAction("markLifeEventRequest", args)
+            code in 200..299
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Global Vector Memory CRUD (`FITUR-04` — 100% parity with Nexus Synapse v1.1.0 & TriCore Nexus v1.5.0)
+     */
+    suspend fun fetchGlobalVaultSnapshot(): GlobalVaultSnapshotState = withContext(Dispatchers.IO) {
+        if (!vault.hasAuthCredentials()) {
+            return@withContext GlobalVaultSnapshotState(
+                isLoading = false,
+                summaryLine = "Isi DEVICE_HMAC_SECRET atau BIOLAB_SYNC_TOKEN di Setelan untuk membuka Brankas Memori Global."
+            )
+        }
+        runCatching {
+            val req = attachAuthHeaders(
+                Request.Builder().url("${vault.nexusBaseUrl}/v1/vault-admin").get()
+            ).build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@use GlobalVaultSnapshotState(
+                        isLoading = false,
+                        summaryLine = "HTTP ${resp.code}: pastikan DEVICE_HMAC_SECRET aktif di Setelan."
+                    )
+                }
+                val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                val habitsArr = root["habits"] as? JsonArray ?: JsonArray(emptyList())
+                val vectorsArr = root["vault_items"] as? JsonArray ?: JsonArray(emptyList())
+
+                val habits = habitsArr.mapNotNull { el ->
+                    val ho = el as? JsonObject ?: return@mapNotNull null
+                    val rawStmt = ho["rule_statement"]?.jsonPrimitive?.content.orEmpty()
+                    if (rawStmt.isBlank()) return@mapNotNull null
+                    val m = HABIT_META_RE.matchEntire(rawStmt.trim())
+                    val pinned = m?.groupValues?.getOrNull(1)?.isNotBlank() == true || rawStmt.contains("[PINNED]", true)
+                    val topic = m?.groupValues?.getOrNull(2).orEmpty()
+                    val ver = m?.groupValues?.getOrNull(3)?.toIntOrNull() ?: 1
+                    val clean = m?.groupValues?.getOrNull(4)?.trim().takeUnless { it.isNullOrBlank() } ?: rawStmt
+                    GlobalVaultHabitItem(
+                        id = ho["id"]?.jsonPrimitive?.content ?: return@mapNotNull null,
+                        domainScope = ho["domain_scope"]?.jsonPrimitive?.content ?: "GLOBAL",
+                        rawStatement = rawStmt,
+                        cleanFact = clean,
+                        topicKey = topic,
+                        version = ver,
+                        pinned = pinned,
+                        confidence = ho["confidence"]?.jsonPrimitive?.doubleOrNull ?: 0.95
+                    )
+                }
+
+                val vectors = vectorsArr.mapNotNull { el ->
+                    val vo = el as? JsonObject ?: return@mapNotNull null
+                    val sum = vo["distilled_summary"]?.jsonPrimitive?.content.orEmpty()
+                    if (sum.isBlank()) return@mapNotNull null
+                    GlobalVaultVectorItem(
+                        id = vo["id"]?.jsonPrimitive?.content ?: return@mapNotNull null,
+                        category = vo["category"]?.jsonPrimitive?.content ?: "BIOLAB",
+                        title = vo["title"]?.jsonPrimitive?.content ?: "Memori Vektor",
+                        summary = sum
+                    )
+                }
+
+                GlobalVaultSnapshotState(
+                    isLoading = false,
+                    summaryLine = "${habits.size} Memori Kanon Ber-versi · ${vectors.size} Vektor Semantik 1024-d Aktif (Sinkron Lintas Aplikasi)",
+                    habits = habits,
+                    vectors = vectors
+                )
+            }
+        }.getOrElse { e ->
+            GlobalVaultSnapshotState(isLoading = false, summaryLine = "Gagal memuat brankas memori: ${e.message}")
+        }
+    }
+
+    suspend fun addOrPinGlobalHabit(domainScope: String, statement: String, pinned: Boolean = true): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!vault.hasAuthCredentials() || statement.isBlank()) return@withContext false
+            val body = buildJsonObject {
+                put("action", JsonPrimitive("ADD_HABIT"))
+                put("domain_scope", JsonPrimitive(domainScope))
+                put("rule_statement", JsonPrimitive(if (pinned) "[PINNED] ${statement.trim()}" else statement.trim()))
+            }.toString()
+            runCatching {
+                val req = attachAuthHeaders(
+                    Request.Builder().url("${vault.nexusBaseUrl}/v1/vault-admin").post(body.toRequestBody(jsonMedia)),
+                    body
+                ).build()
+                httpClient.newCall(req).execute().use { it.isSuccessful }
+            }.getOrDefault(false)
+        }
+
+    suspend fun togglePinGlobalHabit(id: String, pinned: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("action", JsonPrimitive("TOGGLE_PIN_HABIT"))
+            put("id", JsonPrimitive(id))
+            put("pinned", JsonPrimitive(pinned))
+        }.toString()
+        runCatching {
+            val req = attachAuthHeaders(
+                Request.Builder().url("${vault.nexusBaseUrl}/v1/vault-admin").post(body.toRequestBody(jsonMedia)),
+                body
+            ).build()
+            httpClient.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
+    suspend fun archiveGlobalHabit(id: String): Boolean = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("action", JsonPrimitive("EDIT_HABIT"))
+            put("id", JsonPrimitive(id))
+            put("active", JsonPrimitive(false))
+        }.toString()
+        runCatching {
+            val req = attachAuthHeaders(
+                Request.Builder().url("${vault.nexusBaseUrl}/v1/vault-admin").post(body.toRequestBody(jsonMedia)),
+                body
+            ).build()
+            httpClient.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
+    suspend fun archiveGlobalVector(id: String): Boolean = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("action", JsonPrimitive("EDIT_VAULT_ITEM"))
+            put("id", JsonPrimitive(id))
+            put("is_active", JsonPrimitive(false))
+        }.toString()
+        runCatching {
+            val req = attachAuthHeaders(
+                Request.Builder().url("${vault.nexusBaseUrl}/v1/vault-admin").post(body.toRequestBody(jsonMedia)),
+                body
+            ).build()
+            httpClient.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
+    suspend fun consolidateGlobalVault(): String = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("action", JsonPrimitive("CONSOLIDATE_MEMORY_VAULT"))
+        }.toString()
+        runCatching {
+            val req = attachAuthHeaders(
+                Request.Builder().url("${vault.nexusBaseUrl}/v1/vault-admin").post(body.toRequestBody(jsonMedia)),
+                body
+            ).build()
+            httpClient.newCall(req).execute().use { resp ->
+                val o = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                val dh = o["deduplicated_habits"]?.jsonPrimitive?.intOrNull ?: 0
+                val dv = o["deduplicated_vectors"]?.jsonPrimitive?.intOrNull ?: 0
+                val rem = o["remaining_active_habits"]?.jsonPrimitive?.intOrNull ?: 0
+                "Konsolidasi selesai: $dh duplikat kanon & $dv vektor dibersihkan ($rem memori aktif)."
+            }
+        }.getOrElse { "Gagal konsolidasi: ${it.message}" }
+    }
+
     suspend fun fetchPdfCatalog(current: PdfDownloadCenterState): PdfDownloadCenterState = withContext(Dispatchers.IO) {
         if (vault.biolabSyncToken.isEmpty()) return@withContext current
         runCatching {
@@ -173,9 +472,6 @@ class BiolabSyncRepository(
         }.getOrDefault(current)
     }
 
-    /**
-     * Downloads raw official PDF bytes directly inside the Android app without opening a browser!
-     */
     suspend fun downloadOfficialPdfBytes(reportId: String, currentCatalog: PdfDownloadCenterState): Pair<ByteArray?, String> =
         withContext(Dispatchers.IO) {
             if (vault.biolabSyncToken.isEmpty()) {
@@ -337,7 +633,7 @@ class BiolabSyncRepository(
                 quotaActive = false,
                 storedInCloudVault = false,
                 latencyMs = testLat,
-                summary = "❌ Verifikasi ${provider.uppercase()} GAGAL ($testLat ms): $providerDiag — penyimpanan dibatalkan."
+                summary = "Verifikasi ${provider.uppercase()} gagal ($testLat ms): $providerDiag — penyimpanan dibatalkan."
             )
         }
 
@@ -347,12 +643,12 @@ class BiolabSyncRepository(
 
         val headline = buildString {
             if (quotaOk) {
-                append("✅ ${provider.uppercase()} VALID & KUOTA AKTIF ($testLat ms)")
+                append("${provider.uppercase()} valid & kuota aktif ($testLat ms)")
             } else {
-                append("⚠️ ${provider.uppercase()} KEY SAH TAPI KUOTA TERBATAS ($testLat ms: $providerDiag)")
+                append("${provider.uppercase()} key sah tapi kuota terbatas ($testLat ms: $providerDiag)")
             }
             append(" · ")
-            append(if (savedCloud) "Terenkripsi di Cloud Vault ✓" else cloudMsg)
+            append(if (savedCloud) "Terenkripsi di Cloud Vault" else cloudMsg)
         }
 
         KeyVerificationReport(provider, true, quotaOk, savedCloud, testLat, headline)
@@ -541,7 +837,7 @@ class BiolabSyncRepository(
                     ).build()
                     runCatching { httpClient.newCall(req).execute().close() }
                 }
-                repeat(5) {
+                repeat(3) {
                     val fbBody = buildJsonObject {
                         put("model_id", JsonPrimitive(badId))
                         put("feedback_outcome", JsonPrimitive(0.0))
@@ -557,7 +853,7 @@ class BiolabSyncRepository(
             }
 
             for (goodId in realPreferredIds) {
-                val boostCount = if (goodId == vault.preferredModelId) 5 else 3
+                val boostCount = if (goodId == vault.preferredModelId) 4 else 2
                 repeat(boostCount) {
                     val fbBody = buildJsonObject {
                         put("model_id", JsonPrimitive(goodId))
@@ -575,7 +871,7 @@ class BiolabSyncRepository(
         }
 
         if (actionsSent > 0) {
-            true to "Routing model dioptimalkan: ID hantu diturunkan & ${AiTextCleaner.friendlyModelName(vault.preferredModelId)} dinaikkan ke prioritas utama."
+            true to "Routing model v1.5.0 dioptimalkan: ID legacy dinonaktifkan & ${AiTextCleaner.friendlyModelName(vault.preferredModelId)} diprioritaskan."
         } else {
             false to "Permintaan optimasi dikirim — pastikan DEVICE_HMAC_SECRET aktif."
         }
@@ -596,20 +892,20 @@ class BiolabSyncRepository(
         val lines = mutableListOf<String>()
 
         if (vault.biolabSyncToken.isEmpty()) {
-            lines.add("• BioLab (/actions): ⚠️ BIOLAB_SYNC_TOKEN belum diisi")
+            lines.add("• BioLab (/actions): BIOLAB_SYNC_TOKEN belum diisi")
         } else {
             val t0 = System.currentTimeMillis()
             val res = runCatching { callBiolabAction("getSyncStatus") }.getOrNull()
             val dt = System.currentTimeMillis() - t0
             if (res != null && res.first in 200..299) {
-                lines.add("• BioLab (/actions): ✅ Terhubung ($dt ms)")
+                lines.add("• BioLab (/actions): Terhubung ($dt ms)")
             } else {
-                lines.add("• BioLab (/actions): ❌ Ditolak HTTP ${res?.first ?: "ERR"}")
+                lines.add("• BioLab (/actions): Ditolak HTTP ${res?.first ?: "ERR"}")
             }
         }
 
         if (!vault.hasAuthCredentials()) {
-            lines.add("• Cloud Vault Nexus: ⚠️ Butuh DEVICE_HMAC_SECRET atau BIOLAB_SYNC_TOKEN")
+            lines.add("• Cloud Vault Nexus v1.5.0: Butuh DEVICE_HMAC_SECRET atau BIOLAB_SYNC_TOKEN")
         } else {
             val t0 = System.currentTimeMillis()
             val vRes = runCatching {
@@ -619,15 +915,11 @@ class BiolabSyncRepository(
             val dt = System.currentTimeMillis() - t0
             if (vRes != null && vRes.first in 200..299) {
                 val obj = runCatching { json.parseToJsonElement(vRes.second).jsonObject }.getOrNull()
-                val provs = (obj?.get("providers") as? JsonArray)?.mapNotNull { el ->
-                    val o = el.jsonObject
-                    val pName = o["provider"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                    val hasK = o["has_encrypted_key"]?.jsonPrimitive?.booleanOrNull == true
-                    "$pName=${if (hasK) "✓" else "kosong"}"
-                }.orEmpty()
-                lines.add("• Cloud Vault Supabase: ✅ Terbuka ($dt ms) [${provs.joinToString(", ")}]")
+                val habitsCnt = (obj?.get("habits") as? JsonArray)?.size ?: 0
+                val vecCnt = (obj?.get("vault_items") as? JsonArray)?.size ?: 0
+                lines.add("• Global Vector Vault v1.5.0: Terbuka ($dt ms) [$habitsCnt kanon, $vecCnt vektor 1024-d]")
             } else {
-                lines.add("• Cloud Vault Supabase: ⚠️ HTTP ${vRes?.first ?: "ERR"} (isi DEVICE_HMAC_SECRET untuk akses penuh)")
+                lines.add("• Global Vector Vault v1.5.0: HTTP ${vRes?.first ?: "ERR"}")
             }
         }
 
@@ -713,7 +1005,7 @@ class BiolabSyncRepository(
                 }
             }
 
-            onStepProgress(2, "2/4 Menarik metrik harian, peta detak, jurnal & PDF (/actions)...")
+            onStepProgress(2, "2/4 Menarik metrik harian, modul ilmiah, peta detak & PDF (/actions)...")
             val dashResult = runCatching { callBiolabAction("getDashboard") }.getOrNull()
             if (dashResult != null) {
                 val (code, raw) = dashResult
@@ -729,6 +1021,7 @@ class BiolabSyncRepository(
                     )
                 }
                 if (code in 200..299 && raw.isNotBlank()) {
+                    latestRawDashboardJson = raw
                     val n1Real = fetchRealN1Status()
                     val pdfCatalog = fetchPdfCatalog(currentPdfState)
                     return@withContext parseRealBiolabDashboardJson(raw, currentExtra, n1Real, pdfCatalog, remoteRunning, liveSyncId)
@@ -818,6 +1111,34 @@ class BiolabSyncRepository(
         )
     }
 
+    private fun parseNormalizedGpsPoints(routeObj: JsonObject?): List<Pair<Float, Float>> {
+        if (routeObj == null) return emptyList()
+        val ptsArr = routeObj["points"] as? JsonArray ?: return emptyList()
+        if (ptsArr.size < 3) return emptyList()
+        val rawLatLon = ptsArr.mapNotNull { el ->
+            val pair = el as? JsonArray ?: return@mapNotNull null
+            if (pair.size >= 2) {
+                val lat = pair[0].jsonPrimitive.doubleOrNull ?: return@mapNotNull null
+                val lon = pair[1].jsonPrimitive.doubleOrNull ?: return@mapNotNull null
+                lat to lon
+            } else null
+        }
+        if (rawLatLon.size < 3) return emptyList()
+        val minLat = routeObj["minLat"]?.jsonPrimitive?.doubleOrNull ?: rawLatLon.minOf { it.first }
+        val maxLat = routeObj["maxLat"]?.jsonPrimitive?.doubleOrNull ?: rawLatLon.maxOf { it.first }
+        val minLon = routeObj["minLon"]?.jsonPrimitive?.doubleOrNull ?: rawLatLon.minOf { it.second }
+        val maxLon = routeObj["maxLon"]?.jsonPrimitive?.doubleOrNull ?: rawLatLon.maxOf { it.second }
+        val latSpan = max(0.0001, maxLat - minLat)
+        val lonSpan = max(0.0001, maxLon - minLon)
+
+        val step = max(1, rawLatLon.size / 90)
+        return rawLatLon.filterIndexed { idx, _ -> idx % step == 0 || idx == rawLatLon.lastIndex }.map { (lat, lon) ->
+            val nx = ((lon - minLon) / lonSpan).toFloat().coerceIn(0f, 1f)
+            val ny = (1.0 - ((lat - minLat) / latSpan)).toFloat().coerceIn(0f, 1f)
+            nx to ny
+        }
+    }
+
     private fun parseRealBiolabDashboardJson(
         raw: String,
         currentExtra: WebParityExtraBundle,
@@ -831,8 +1152,18 @@ class BiolabSyncRepository(
             val payload = root["result"]?.jsonObject ?: root["data"]?.jsonObject ?: root
             val rawDaysArr = payload["days"] as? JsonArray ?: JsonArray(emptyList())
             val actsArr = payload["activities"] as? JsonArray ?: JsonArray(emptyList())
+            val actDetailsObj = payload["activityDetails"] as? JsonObject
+            val pascaPerActObj = payload["analisisPascaOlahraga"]?.jsonObject?.get("perAktivitas") as? JsonObject
+            val savedSrpeMap = localStore.getSavedSrpeMap()
 
-            // 1. Parse real TRIMP per date from `bebanLatihan.seri28Hari` and `activities` (ZERO `?: 60.0` fake fallback!)
+            // GH-BUG-02 FIX: Read authoritative server `kesiapan` (`skor = 42`, `zona = "Kuning"`, `alasan`)!
+            val kesiapanObj = payload["kesiapan"] as? JsonObject
+            val serverReadinessDate = kesiapanObj?.get("tanggal")?.jsonPrimitive?.content
+            val serverReadinessScore = kesiapanObj?.get("skor")?.jsonPrimitive?.doubleOrNull?.roundToInt()
+            val serverReadinessZone = kesiapanObj?.get("zona")?.jsonPrimitive?.content
+            val serverReadinessReason = kesiapanObj?.get("alasan")?.jsonPrimitive?.content
+            val serverReadinessDirection = kesiapanObj?.get("arahAktivitas")?.jsonPrimitive?.content
+
             val bebanObj = payload["bebanLatihan"] as? JsonObject
             val trimpByDate = mutableMapOf<String, Double>()
             (bebanObj?.get("seri28Hari") as? JsonArray)?.forEach { item ->
@@ -842,23 +1173,35 @@ class BiolabSyncRepository(
                 trimpByDate[dt] = tr
             }
 
+            // GH-BUG-06 FIX: Full 7-category sport classification + GPS route + post-sport analysis + saved sRPE!
             val parsedSessions = mutableListOf<SportSessionRecord>()
-            for (actEl in actsArr.take(30)) {
+            for (actEl in actsArr.take(40)) {
                 val a = actEl.jsonObject
                 val actId = a["id"]?.jsonPrimitive?.content ?: continue
+                val detailObj = actDetailsObj?.get(actId) as? JsonObject
+                val pascaObj = pascaPerActObj?.get(actId) as? JsonObject
                 val startLocal = a["startLocal"]?.jsonPrimitive?.content ?: ""
                 val datePart = if (startLocal.length >= 10) startLocal.substring(0, 10) else "Terbaru"
                 val timePart = if (startLocal.length >= 16) "${startLocal.substring(11, 16)} WIB" else "WIB"
-                val rawKat = a["kategori"]?.jsonPrimitive?.content.orEmpty()
+                val rawKat = a["kategori"]?.jsonPrimitive?.content.orEmpty().lowercase()
                 val rawType = a["type"]?.jsonPrimitive?.content.orEmpty().lowercase()
+
                 val cat = when {
-                    rawKat == "lari_jalan" || rawType.contains("run") || rawType.contains("walk") -> "lari"
+                    rawKat == "trail_running" || rawType.contains("trail") -> "trail"
+                    rawKat == "jalan_kaki" || rawType.contains("walk") || rawType.contains("hiking") -> "jalan"
+                    rawKat == "lari_jalan" || rawType.contains("run") -> "lari"
                     rawKat == "raket_padel" || rawType.contains("tennis") || rawType.contains("padel") || rawType.contains("badminton") -> "tenis"
+                    rawKat == "bersepeda" || rawType.contains("cycl") || rawType.contains("bike") -> "bersepeda"
+                    rawKat == "renang" || rawType.contains("swim") -> "renang"
                     else -> "lainnya"
                 }
                 val badge = when (cat) {
                     "lari" -> "Lari Garmin FR965"
+                    "trail" -> "Trail Running FR965"
+                    "jalan" -> "Jalan Kaki FR965"
                     "tenis" -> "Tenis / Raket FR965"
+                    "bersepeda" -> "Bersepeda FR965"
+                    "renang" -> "Renang FR965"
                     else -> rawType.replaceFirstChar { it.uppercase() }.ifBlank { "Olahraga FR965" }
                 }
                 val title = a["name"]?.jsonPrimitive?.content
@@ -870,28 +1213,56 @@ class BiolabSyncRepository(
                 val distKm = if (distMeters != null && distMeters >= 100.0 && cat != "tenis") {
                     ((distMeters / 1000.0) * 100.0).roundToInt() / 100.0
                 } else null
-                val paceStr = if (distKm != null && distKm > 0.1 && durSec > 0) {
-                    val secPerKm = (durSec / distKm).roundToInt()
-                    "${secPerKm / 60}:${Fmt.twoDigits(secPerKm % 60)} /km"
-                } else null
+                val paceStr = when {
+                    cat == "bersepeda" && distKm != null && durSec > 60 -> {
+                        val kmh = distKm / (durSec / 3600.0)
+                        "${Fmt.dec1(kmh)} km/j"
+                    }
+                    cat == "renang" && distMeters != null && distMeters > 25 && durSec > 0 -> {
+                        val secPer100 = ((durSec / distMeters) * 100.0).roundToInt()
+                        "${secPer100 / 60}:${Fmt.twoDigits(secPer100 % 60)} /100m"
+                    }
+                    distKm != null && distKm > 0.1 && durSec > 0 -> {
+                        val secPerKm = (durSec / distKm).roundToInt()
+                        "${secPerKm / 60}:${Fmt.twoDigits(secPerKm % 60)} /km"
+                    }
+                    else -> null
+                }
                 val avgHr = a["avgHeartRate"]?.jsonPrimitive?.doubleOrNull?.roundToInt() ?: 0
                 val maxHr = a["maxHeartRate"]?.jsonPrimitive?.doubleOrNull?.roundToInt() ?: 0
-                val cad = a["avgCadenceSpm"]?.jsonPrimitive?.doubleOrNull?.roundToInt()
-                val pow = a["avgPower"]?.jsonPrimitive?.doubleOrNull?.roundToInt()
+                val cad = (a["avgCadenceSpm"]?.jsonPrimitive?.doubleOrNull
+                    ?: detailObj?.get("avgCadenceSpm")?.jsonPrimitive?.doubleOrNull)?.roundToInt()
+                val pow = (a["avgPower"]?.jsonPrimitive?.doubleOrNull
+                    ?: detailObj?.get("avgPower")?.jsonPrimitive?.doubleOrNull)?.roundToInt()
+                val gct = detailObj?.get("groundContactTimeMs")?.jsonPrimitive?.doubleOrNull?.roundToInt()
+                val strideCm = detailObj?.get("strideLengthCm")?.jsonPrimitive?.doubleOrNull
                 val elev = (a["elevationGainMeters"]?.jsonPrimitive?.doubleOrNull
-                    ?: a["elevationGain"]?.jsonPrimitive?.doubleOrNull)?.roundToInt()
+                    ?: a["elevationGain"]?.jsonPrimitive?.doubleOrNull
+                    ?: detailObj?.get("elevationGain")?.jsonPrimitive?.doubleOrNull)?.roundToInt()
                 val cal = a["calories"]?.jsonPrimitive?.doubleOrNull?.roundToInt()
                 val aerTe = a["aerobicTrainingEffect"]?.jsonPrimitive?.doubleOrNull
+                    ?: detailObj?.get("trainingEffect")?.jsonPrimitive?.doubleOrNull
                 val anaTe = a["anaerobicTrainingEffect"]?.jsonPrimitive?.doubleOrNull
+                    ?: detailObj?.get("anaerobicTrainingEffect")?.jsonPrimitive?.doubleOrNull
                 val trimp = a["trimp"]?.jsonPrimitive?.doubleOrNull
                     ?: a["activityTrainingLoad"]?.jsonPrimitive?.doubleOrNull
+                    ?: pascaObj?.get("fakta")?.jsonObject?.get("ringkasan")?.jsonObject?.get("beban")?.jsonPrimitive?.doubleOrNull
                     ?: if (avgHr > 70 && durMin > 0) (durMin * ((avgHr - 60).coerceAtLeast(15) / 85.0) * 1.4) else 0.0
 
                 if (datePart.length == 10 && datePart !in trimpByDate) {
                     trimpByDate[datePart] = (trimpByDate[datePart] ?: 0.0) + trimp
                 }
 
-                val zonesParsed = parseHrZonesFromActivity(a["hrZones"])
+                val pascaZona = pascaObj?.get("fakta")?.jsonObject?.get("zonaDetak")?.jsonObject?.get("zona")
+                val zonesParsed = parseHrZonesFromActivity(a["hrZones"] ?: pascaZona)
+                val gpsNormalized = parseNormalizedGpsPoints(detailObj?.get("route") as? JsonObject)
+                val savedSrpe = savedSrpeMap[actId]
+                val narasiPasca = pascaObj?.get("narasi")?.jsonPrimitive?.content.orEmpty()
+                val intensityLabel = pascaObj?.get("fakta")?.jsonObject?.get("intensitas")?.jsonObject
+                    ?.get("labelSejenis")?.jsonPrimitive?.content
+                    ?: pascaObj?.get("fakta")?.jsonObject?.get("intensitas")?.jsonObject
+                        ?.get("labelSemua")?.jsonPrimitive?.content
+
                 val rec = SportSessionRecord(
                     id = actId,
                     date = datePart,
@@ -908,8 +1279,8 @@ class BiolabSyncRepository(
                     hrDrop2Min = 0,
                     avgCadenceSpm = cad,
                     avgPowerW = pow,
-                    gctMs = null,
-                    strideMeters = null,
+                    gctMs = gct,
+                    strideMeters = strideCm?.let { ((it / 100.0) * 100.0).roundToInt() / 100.0 },
                     elevationGainM = elev,
                     caloriesKcal = cal,
                     aerobicTe = aerTe,
@@ -917,33 +1288,45 @@ class BiolabSyncRepository(
                     efficiencyFactor = if (pow != null && avgHr > 80) ((pow.toDouble() / avgHr) * 100.0).roundToInt() / 100.0 else null,
                     decouplingPct = null,
                     trimp = trimp,
-                    srpeRating = null,
+                    srpeRating = savedSrpe,
                     weatherTempC = null,
-                    verdictBadge = if (aerTe != null) "TE ${Fmt.dec1(aerTe)}" else "Garmin Live",
+                    verdictBadge = when {
+                        savedSrpe != null && aerTe != null -> "TE ${Fmt.dec1(aerTe)} · RPE $savedSrpe"
+                        aerTe != null -> "TE ${Fmt.dec1(aerTe)}"
+                        savedSrpe != null -> "RPE $savedSrpe/10"
+                        !intensityLabel.isNullOrBlank() -> intensityLabel.replaceFirstChar { it.uppercase() }
+                        else -> "Garmin Live"
+                    },
                     verdictTone = SemanticTone.RECOVERY,
-                    insightExecution = "Sesi asli Garmin FR965 ($datePart · $timePart)",
+                    insightExecution = narasiPasca.ifBlank { "Sesi asli Garmin FR965 ($datePart · $timePart)" },
                     insightRecovery = if (avgHr > 0) "HR Rata-rata $avgHr bpm · Maks $maxHr bpm" else "Sesi tercatat tanpa HR",
-                    nextRecommendation = "Ketuk untuk rincian zona detak & beban sRPE.",
-                    zones = zonesParsed
+                    nextRecommendation = "Ketuk untuk rincian zona detak, rute GPS & beban sRPE.",
+                    zones = zonesParsed,
+                    gpsTrackNormalized = gpsNormalized
                 )
                 parsedSessions.add(rec)
                 localStore.upsertLiveSportSession(rec, startLocal.ifBlank { datePart })
             }
 
-            // 2. Sort `days` chronologically ascending (`oldest -> newest`) and detect off-wrist sleep honestly!
             val excludedDates = (payload["lifeEvents"]?.jsonObject?.get("tanggalDikecualikan") as? JsonArray)
                 ?.mapNotNull { it.jsonPrimitive.content }?.toSet().orEmpty()
 
             val dayObjsSorted = rawDaysArr.mapNotNull { it as? JsonObject }
                 .sortedBy { it["date"]?.jsonPrimitive?.content.orEmpty() }
 
+            val atAGlanceObj = payload["atAGlance"] as? JsonObject
+            val glanceDate = atAGlanceObj?.get("date")?.jsonPrimitive?.content
+            val glanceBbWake = atAGlanceObj?.get("bodyBattery")?.jsonObject?.get("atWake")?.jsonPrimitive?.intOrNull
+                ?: atAGlanceObj?.get("bodyBattery")?.jsonObject?.get("current")?.jsonPrimitive?.intOrNull
+
             var count = 0
             var lastValidHrv = 60.0
             var lastValidRhr = 53
             val parsedDailyList = mutableListOf<DailyBiometricRow>()
 
-            for (d in dayObjsSorted) {
+            for ((idx, d) in dayObjsSorted.withIndex()) {
                 val date = d["date"]?.jsonPrimitive?.content ?: continue
+                val isLastDay = idx == dayObjsSorted.lastIndex
                 val rawHrv = d["hrvLastNightAvg"]?.jsonPrimitive?.doubleOrNull
                     ?: d["hrv_ms"]?.jsonPrimitive?.doubleOrNull
                 val rawRhr = d["restingHeartRate"]?.jsonPrimitive?.intOrNull
@@ -958,7 +1341,7 @@ class BiolabSyncRepository(
                 val sleepSec = d["sleepSeconds"]?.jsonPrimitive?.doubleOrNull
                 val rawSleepHours = d["sleepHours"]?.jsonPrimitive?.doubleOrNull
                 val sleepHours = when {
-                    sleepSec != null && sleepSec >= 1800.0 -> ((sleepSec / 3600.0) * 10.0).roundToInt() / 10.0
+                    sleepSec != null && sleepSec >= 1800.0 -> ((sleepSec / 3600.0) * 100.0).roundToInt() / 100.0
                     rawSleepHours != null && rawSleepHours >= 0.5 -> rawSleepHours
                     else -> 0.0
                 }
@@ -966,7 +1349,11 @@ class BiolabSyncRepository(
                 val sleepScore = if (isOffWristSleep) 0 else (d["sleepScore"]?.jsonPrimitive?.intOrNull ?: 0)
                 val deepMin = if (isOffWristSleep) 0 else ((d["sleepDeepSeconds"]?.jsonPrimitive?.intOrNull ?: 0) / 60)
                 val remMin = if (isOffWristSleep) 0 else ((d["sleepRemSeconds"]?.jsonPrimitive?.intOrNull ?: 0) / 60)
-                val bbWake = d["bodyBatteryMax"]?.jsonPrimitive?.intOrNull ?: 0
+                val bbWake = if (isLastDay && date == glanceDate && glanceBbWake != null && glanceBbWake > 0) {
+                    glanceBbWake
+                } else {
+                    d["bodyBatteryMax"]?.jsonPrimitive?.intOrNull ?: 0
+                }
                 val stress = d["stressAvg"]?.jsonPrimitive?.intOrNull ?: 0
                 val respSleep = d["respirasiTidur"]?.jsonPrimitive?.doubleOrNull
                     ?: d["avgSleepRespiration"]?.jsonPrimitive?.doubleOrNull ?: 0.0
@@ -975,11 +1362,19 @@ class BiolabSyncRepository(
                     ?: d["activityTrainingLoad"]?.jsonPrimitive?.doubleOrNull
                     ?: trimpByDate[date]
                     ?: 0.0
-                val readiness = d["readiness"]?.jsonPrimitive?.intOrNull
-                    ?: d["trainingReadiness"]?.jsonPrimitive?.intOrNull
-                    ?: if (rawHrv != null) {
-                        (58 + ((hrv - 52.0) * 1.3).roundToInt() + (if (!isOffWristSleep && sleepScore > 0) ((sleepScore - 75) * 0.5).roundToInt() else 0)).coerceIn(40, 99)
-                    } else 0
+
+                // GH-BUG-02 FIX: Use authoritative `kesiapan.skor` (`42`) for today's readiness!
+                val readiness = when {
+                    (isLastDay || date == serverReadinessDate) && serverReadinessScore != null && serverReadinessScore > 0 ->
+                        serverReadinessScore
+                    d["readiness"]?.jsonPrimitive?.intOrNull != null ->
+                        d["readiness"]!!.jsonPrimitive.intOrNull!!
+                    rawHrv != null -> {
+                        val slpFactor = if (isOffWristSleep) 0 else ((sleepHours - 7.5) * 6.5).roundToInt()
+                        (58 + ((hrv - 78.0) * 0.8).roundToInt() + slpFactor).coerceIn(22, 96)
+                    }
+                    else -> 0
+                }
 
                 val row = DailyBiometricRow(
                     date = date,
@@ -1003,52 +1398,71 @@ class BiolabSyncRepository(
                 count++
             }
 
-            // 3. Parse REAL `petaPanasDetakJam` 7x24 Matrix (preserving `null` off-wrist slots 1:1 with BioLab Web!)
             val hrMatrix = parseHeartRateMatrix(payload["petaPanasDetakJam"] as? JsonObject)
 
-            // 4. Parse REAL Server Physiology Overrides (`bebanLatihan`, `pelatihTidur`, `pitaHrv`, `hrMalam`, `kerataanMinggu`)
             val pitaObj = payload["pitaHrv"] as? JsonObject
             val hrMalamObj = payload["hrMalam"] as? JsonObject
             val kerataanObj = payload["kerataanMinggu"] as? JsonObject
             val pelatihObj = payload["pelatihTidur"] as? JsonObject
+            val simMatArr = payload["simulatorKeputusan"]?.jsonObject?.get("data")?.jsonObject?.get("matriks") as? JsonArray
+
+            val parsedSimMatrix = simMatArr?.mapNotNull { el ->
+                val o = el as? JsonObject ?: return@mapNotNull null
+                SimulatorScenarioCell(
+                    loadKey = o["beban"]?.jsonPrimitive?.content ?: return@mapNotNull null,
+                    loadLabel = o["bebanLabel"]?.jsonPrimitive?.content ?: "",
+                    sleepHours = o["tidurMalamIniJam"]?.jsonPrimitive?.doubleOrNull ?: 7.5,
+                    tsbTomorrow = o["tsbBesok"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
+                    acwrTomorrow = o["acwrEwmaBesok"]?.jsonPrimitive?.doubleOrNull ?: 0.8,
+                    readinessCapTomorrow = o["batasKesiapanBesok"]?.jsonPrimitive?.intOrNull ?: 50,
+                    zoneTomorrow = o["zonaKesiapanBesok"]?.jsonPrimitive?.content ?: "Kuning"
+                )
+            }.orEmpty()
 
             val serverOverrides = ServerPhysiologyOverrides(
+                readinessScore = serverReadinessScore,
+                readinessZone = serverReadinessZone,
+                readinessReason = serverReadinessReason,
+                readinessDirection = serverReadinessDirection,
                 ctl = bebanObj?.get("ctl")?.jsonPrimitive?.doubleOrNull?.roundToInt(),
                 atl = bebanObj?.get("atl")?.jsonPrimitive?.doubleOrNull?.roundToInt(),
                 tsb = bebanObj?.get("tsb")?.jsonPrimitive?.doubleOrNull?.roundToInt(),
                 acwr = bebanObj?.get("acwr")?.jsonPrimitive?.doubleOrNull,
                 trimpToday = bebanObj?.get("trimpHariIni")?.jsonPrimitive?.doubleOrNull,
-                monotony = kerataanObj?.get("nilai")?.jsonPrimitive?.doubleOrNull
-                    ?: kerataanObj?.get("monotony")?.jsonPrimitive?.doubleOrNull,
-                nadirHrBpm = hrMalamObj?.get("minimumBpm")?.jsonPrimitive?.intOrNull
-                    ?: hrMalamObj?.get("terendah")?.jsonPrimitive?.intOrNull,
-                hrvCvPct = pitaObj?.get("cv7Hari")?.jsonPrimitive?.doubleOrNull
-                    ?: pitaObj?.get("cvPct")?.jsonPrimitive?.doubleOrNull,
-                lnRmssd = pitaObj?.get("lnRmssd")?.jsonPrimitive?.doubleOrNull,
-                sleepDebtHours = pelatihObj?.get("utangJam")?.jsonPrimitive?.doubleOrNull
-                    ?: pelatihObj?.get("sleepDebtHours")?.jsonPrimitive?.doubleOrNull
+                monotony = kerataanObj?.get("kerataan")?.jsonPrimitive?.doubleOrNull
+                    ?: kerataanObj?.get("nilai")?.jsonPrimitive?.doubleOrNull,
+                nadirHrBpm = pelatihObj?.get("hrNadir")?.jsonObject?.get("bpm")?.jsonPrimitive?.intOrNull
+                    ?: hrMalamObj?.get("malamTarget")?.jsonObject?.get("minimumBergulirBpm")?.jsonPrimitive?.intOrNull,
+                hrvCvPct = pitaObj?.get("cv7HariPersen")?.jsonPrimitive?.doubleOrNull
+                    ?: pitaObj?.get("cv7Hari")?.jsonPrimitive?.doubleOrNull,
+                lnRmssd = pitaObj?.get("lnRmssd7Hari")?.jsonPrimitive?.doubleOrNull
+                    ?: pitaObj?.get("lnRmssd")?.jsonPrimitive?.doubleOrNull,
+                sleepDebtHours = payload["fiturGelombang1"]?.jsonObject
+                    ?.get("f03HutangTidurPeluruhan")?.jsonObject
+                    ?.get("defisit7MalamTerukurJam")?.jsonPrimitive?.doubleOrNull
+                    ?: pelatihObj?.get("utang7Hari")?.jsonObject?.get("jam")?.jsonPrimitive?.doubleOrNull,
+                simulatorMatrix = parsedSimMatrix
             )
 
-            // 5. Parse REAL `lifeEvents` (Linimasa Jurnal) & REAL `healthRecords` (Panel Lab & MCU) — Empty if user hasn't added any!
             val cloudJournals = parseCloudLifeEvents(payload["lifeEvents"] as? JsonObject)
             localStore.replaceCloudJournalEvents(cloudJournals)
 
             val cloudLabs = parseCloudHealthRecords(payload["healthRecords"])
             localStore.replaceCloudLabMarkers(cloudLabs)
 
-            // 6. Parse REAL `monthlyAggregates` & compute REAL `allTimeRecords` from actual Garmin rows!
             val realMonthly = parseRealMonthlyAggregates(payload, parsedDailyList)
             val realRecords = computeRealAllTimeRecords(parsedDailyList, parsedSessions)
 
-            // 7. Parse `briefMalam` & `rencanaAdaptif`
             val briefObj = payload["briefMalam"] as? JsonObject
-            val briefTarget = briefObj?.get("targetTidur")?.jsonObject?.get("jam")?.jsonPrimitive?.content
-                ?: pelatihObj?.get("targetJam")?.jsonPrimitive?.content.orEmpty()
+            val kartuSoreObj = payload["kartuHarian"]?.jsonObject?.get("sore") as? JsonObject
+            val briefTarget = kartuSoreObj?.get("targetTidurJam")?.jsonPrimitive?.content
+                ?: briefObj?.get("targetTidur")?.jsonObject?.get("jam")?.jsonPrimitive?.content
+                ?: pelatihObj?.get("jamTidurTarget")?.jsonPrimitive?.content.orEmpty()
             val briefBaris = (briefObj?.get("baris") as? JsonArray)?.firstOrNull()?.jsonObject
                 ?.get("teks")?.jsonPrimitive?.content.orEmpty()
 
             val rencanaObj = payload["rencanaAdaptif"] as? JsonObject
-            val rencanaHari = (rencanaObj?.get("hari") as? JsonArray)?.take(4)?.mapNotNull { el ->
+            val rencanaHari = (rencanaObj?.get("hari") as? JsonArray)?.take(5)?.mapNotNull { el ->
                 val o = el.jsonObject
                 val h = o["namaHari"]?.jsonPrimitive?.content ?: return@mapNotNull null
                 val f = o["fokus"]?.jsonPrimitive?.content ?: return@mapNotNull null
@@ -1057,12 +1471,16 @@ class BiolabSyncRepository(
             val rencanaText = if (rencanaHari.isNotEmpty()) rencanaHari.joinToString(" · ") else ""
 
             val sriVal = payload["keteraturanSirkadian"]?.jsonObject?.get("sri14Hari")?.jsonPrimitive?.doubleOrNull
-                ?: payload["plugins"]?.jsonObject?.get("keteraturanSirkadian")?.jsonObject?.get("sri14Hari")?.jsonPrimitive?.doubleOrNull
 
             val latestDay = dayObjsSorted.lastOrNull()
-            val updatedSteps = latestDay?.get("steps")?.jsonPrimitive?.intOrNull ?: 0
-            val updatedGoal = latestDay?.get("stepGoal")?.jsonPrimitive?.intOrNull ?: 10000
-            val updatedCal = latestDay?.get("caloriesTotal")?.jsonPrimitive?.intOrNull ?: 0
+            val updatedSteps = atAGlanceObj?.get("steps")?.jsonObject?.get("total")?.jsonPrimitive?.intOrNull
+                ?: latestDay?.get("steps")?.jsonPrimitive?.intOrNull ?: 0
+            val updatedGoal = atAGlanceObj?.get("steps")?.jsonObject?.get("goal")?.jsonPrimitive?.intOrNull
+                ?: latestDay?.get("stepGoal")?.jsonPrimitive?.intOrNull ?: 10000
+            val updatedCal = atAGlanceObj?.get("calories")?.jsonObject?.get("total")?.jsonPrimitive?.intOrNull
+                ?: latestDay?.get("caloriesTotal")?.jsonPrimitive?.intOrNull ?: 0
+            val updatedCalAct = atAGlanceObj?.get("calories")?.jsonObject?.get("active")?.jsonPrimitive?.intOrNull
+                ?: latestDay?.get("caloriesActive")?.jsonPrimitive?.intOrNull ?: 0
             val updatedFloors = latestDay?.get("floorsAscended")?.jsonPrimitive?.intOrNull ?: 0
 
             val hrvBandArr = payload["baselines"]?.jsonObject
@@ -1090,12 +1508,12 @@ class BiolabSyncRepository(
                     stepsToday = updatedSteps,
                     stepGoal = updatedGoal,
                     caloriesTotal = updatedCal,
+                    caloriesActive = updatedCalAct,
                     floorsAscended = updatedFloors
                 )
             )
 
-            val metaDate = payload["snapshotAsOf"]?.jsonPrimitive?.content
-                ?: payload["meta"]?.jsonObject?.get("generatedForDate")?.jsonPrimitive?.content
+            val metaDate = payload["meta"]?.jsonObject?.get("generatedForDate")?.jsonPrimitive?.content
                 ?: latestDay?.get("date")?.jsonPrimitive?.content
                 ?: "Terbaru"
             val gateSyncId = payload["syncGate"]?.jsonObject?.get("syncId")?.jsonPrimitive?.intOrNull
@@ -1604,7 +2022,8 @@ class BiolabSyncRepository(
                     }
                     dnaVer = root["core_dna"]?.jsonObject?.get("version")?.jsonPrimitive?.intOrNull ?: dnaVer
                     habitsCnt = (root["habits"] as? JsonArray)?.size ?: habitsCnt
-                    entitiesCnt = (root["entities"] as? JsonArray)?.size ?: entitiesCnt
+                    entitiesCnt = (root["vault_items"] as? JsonArray)?.size
+                        ?: (root["entities"] as? JsonArray)?.size ?: entitiesCnt
                     bioRecentCnt = (root["biolab_recent"] as? JsonArray)?.size ?: bioRecentCnt
                 }
             }
