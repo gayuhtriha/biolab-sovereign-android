@@ -25,9 +25,8 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.(json.arrOrNull ?: kotlinx.serialization.json.JsonArray(emptyList()))
+import kotlinx.serialization.(json.objOrNull ?: buildJsonObject {})
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -37,6 +36,14 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import kotlin.math.max
 import kotlin.math.roundToInt
+import id.gayuh.biolab.data.arrOrNull
+import id.gayuh.biolab.data.boolSafeOrNull
+import id.gayuh.biolab.data.doubleSafeOrNull
+import id.gayuh.biolab.data.intSafeOrNull
+import id.gayuh.biolab.data.longSafeOrNull
+import id.gayuh.biolab.data.objOrNull
+import id.gayuh.biolab.data.primOrNull
+import id.gayuh.biolab.data.strOrNull
 
 enum class WssConnectionState { DISCONNECTED, CONNECTING, READY }
 
@@ -433,12 +440,12 @@ class BiolabLiveSocketClient(
 
                     httpClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) return@use false
-                        val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                        val rawAns = root["content"]?.jsonArray
+                        val root = (json.parseToJsonElement(resp.body?.string().orEmpty()).objOrNull ?: buildJsonObject {})
+                        val rawAns = root["content"].arrOrNull
                             ?.mapNotNull { blk ->
-                                val o = blk.jsonObject
-                                if (o["type"]?.jsonPrimitive?.content == "text") {
-                                    o["text"]?.jsonPrimitive?.content
+                                val o = (blk.objOrNull ?: buildJsonObject {})
+                                if (o["type"].strOrNull == "text") {
+                                    o["text"].strOrNull
                                 } else null
                             }
                             ?.joinToString("\n")
@@ -446,13 +453,13 @@ class BiolabLiveSocketClient(
                             .orEmpty()
                         if (rawAns.isBlank()) return@use false
 
-                        val usage = root["usage"]?.jsonObject
-                        val uncachedIn = usage?.get("input_tokens")?.jsonPrimitive?.intOrNull ?: 0
-                        val cacheWriteIn = usage?.get("cache_creation_input_tokens")?.jsonPrimitive?.intOrNull ?: 0
-                        val cacheReadIn = usage?.get("cache_read_input_tokens")?.jsonPrimitive?.intOrNull ?: 0
+                        val usage = root["usage"].objOrNull
+                        val uncachedIn = usage?.get("input_tokens").intSafeOrNull ?: 0
+                        val cacheWriteIn = usage?.get("cache_creation_input_tokens").intSafeOrNull ?: 0
+                        val cacheReadIn = usage?.get("cache_read_input_tokens").intSafeOrNull ?: 0
                         val totalIn = (uncachedIn + cacheWriteIn + cacheReadIn).takeIf { it > 0 }
                             ?: AiTextCleaner.estimateHonestTokens(PURE_STATIC_V15_SYSTEM_PREFIX + userPayload)
-                        val cTok = usage?.get("output_tokens")?.jsonPrimitive?.intOrNull
+                        val cTok = usage?.get("output_tokens").intSafeOrNull
                             ?: AiTextCleaner.estimateHonestTokens(rawAns)
 
                         val routeTag = if (cacheReadIn > 0) "Direct · Cache Hit" else "Direct Fast-Lane"
@@ -498,17 +505,17 @@ class BiolabLiveSocketClient(
 
                     httpClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) return@use false
-                        val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                        val rawAns = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-                            ?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.content.orEmpty()
+                        val root = (json.parseToJsonElement(resp.body?.string().orEmpty()).objOrNull ?: buildJsonObject {})
+                        val rawAns = root["choices"].arrOrNull?.firstOrNull().objOrNull
+                            ?.get("message").objOrNull?.get("content").strOrNull.orEmpty()
                         if (rawAns.isBlank()) return@use false
 
-                        val usage = root["usage"]?.jsonObject
-                        val pTok = usage?.get("prompt_tokens")?.jsonPrimitive?.intOrNull
+                        val usage = root["usage"].objOrNull
+                        val pTok = usage?.get("prompt_tokens").intSafeOrNull
                             ?: AiTextCleaner.estimateHonestTokens(PURE_STATIC_V15_SYSTEM_PREFIX + userPayload)
-                        val cachedTok = usage?.get("prompt_tokens_details")?.jsonObject
-                            ?.get("cached_tokens")?.jsonPrimitive?.intOrNull ?: 0
-                        val cTok = usage?.get("completion_tokens")?.jsonPrimitive?.intOrNull
+                        val cachedTok = usage?.get("prompt_tokens_details").objOrNull
+                            ?.get("cached_tokens").intSafeOrNull ?: 0
+                        val cTok = usage?.get("completion_tokens").intSafeOrNull
                             ?: AiTextCleaner.estimateHonestTokens(rawAns)
 
                         val routeTag = if (cachedTok > 0) "Direct · Cache Hit" else "Direct Fast-Lane"
@@ -550,20 +557,20 @@ class BiolabLiveSocketClient(
 
                     httpClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) return@use false
-                        val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                        val rawAns = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
-                            ?.get("content")?.jsonObject?.get("parts")?.jsonArray
-                            ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.content }
+                        val root = (json.parseToJsonElement(resp.body?.string().orEmpty()).objOrNull ?: buildJsonObject {})
+                        val rawAns = root["candidates"].arrOrNull?.firstOrNull().objOrNull
+                            ?.get("content").objOrNull?.get("parts").arrOrNull
+                            ?.mapNotNull { it.objOrNull?.get("text").strOrNull }
                             ?.joinToString("\n")
                             ?.trim()
                             .orEmpty()
                         if (rawAns.isBlank()) return@use false
 
-                        val usage = root["usageMetadata"]?.jsonObject
-                        val pTok = usage?.get("promptTokenCount")?.jsonPrimitive?.intOrNull
+                        val usage = root["usageMetadata"].objOrNull
+                        val pTok = usage?.get("promptTokenCount").intSafeOrNull
                             ?: AiTextCleaner.estimateHonestTokens(PURE_STATIC_V15_SYSTEM_PREFIX + userPayload)
-                        val cachedTok = usage?.get("cachedContentTokenCount")?.jsonPrimitive?.intOrNull ?: 0
-                        val cTok = usage?.get("candidatesTokenCount")?.jsonPrimitive?.intOrNull
+                        val cachedTok = usage?.get("cachedContentTokenCount").intSafeOrNull ?: 0
+                        val cTok = usage?.get("candidatesTokenCount").intSafeOrNull
                             ?: AiTextCleaner.estimateHonestTokens(rawAns)
 
                         deliverCleanDirectAnswer(turnId, rawAns, safeGeminiModel, "Direct Tier-0 Free", pTok, cachedTok, cTok, started, null)
@@ -627,9 +634,9 @@ class BiolabLiveSocketClient(
             "SESSION_READY" -> {
                 val c = msg.council
                 if (c != null) {
-                    val lead = c["lead"]?.jsonPrimitive?.content ?: vault.preferredModelId
-                    val critic = c["critic"]?.jsonPrimitive?.content ?: "gpt-6-luna"
-                    val scout = c["scout"]?.jsonPrimitive?.content ?: "gemini-3.5-flash-lite"
+                    val lead = c["lead"].strOrNull ?: vault.preferredModelId
+                    val critic = c["critic"].strOrNull ?: "gpt-6-luna"
+                    val scout = c["scout"].strOrNull ?: "gemini-3.5-flash-lite"
                     val safeLead = if (AiTextCleaner.isRetiredOrLockedModel(lead)) vault.preferredModelId else lead
                     currentStreamModel = safeLead
                     listener.onRosterUpdated(ActiveCortexRoster(leadModel = safeLead, criticModel = critic, scoutModel = scout))
@@ -720,7 +727,7 @@ class BiolabLiveSocketClient(
                 val compTok = msg.completion_tokens ?: AiTextCleaner.estimateHonestTokens(cleanFull)
                 val tps = ((compTok * 1000.0 / elapsedMs) * 10.0).roundToInt() / 10.0
 
-                val opsList = msg.memory_ops?.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }.orEmpty()
+                val opsList = msg.memory_ops?.mapNotNull { runCatching { it.strOrNull }.getOrNull() }.orEmpty()
                 val memBadge = AiTextCleaner.formatMemoryBadge(msg.memory_saved == true, opsList)
 
                 vault.recordAccurateTurnUsage(lead, promptTok, compTok, cachedTok)
@@ -818,18 +825,18 @@ class BiolabLiveSocketClient(
                     val rawLines = resp.body?.string().orEmpty().lines().filter { it.isNotBlank() }
                     var finalCard: JsonObject? = null
                     for (line in rawLines) {
-                        val evt = runCatching { json.parseToJsonElement(line).jsonObject }.getOrNull() ?: continue
-                        if (evt["phase"]?.jsonPrimitive?.content == "FINAL_CARD") {
+                        val evt = runCatching { (json.parseToJsonElement(line).objOrNull ?: buildJsonObject {}) }.getOrNull() ?: continue
+                        if (evt["phase"].strOrNull == "FINAL_CARD") {
                             finalCard = evt
                         }
                     }
                     val card = finalCard ?: return@use false
-                    val surface = card["surface"]?.jsonObject
-                    val headline = surface?.get("headline")?.jsonPrimitive?.content.orEmpty()
+                    val surface = card["surface"].objOrNull
+                    val headline = surface?.get("headline").strOrNull.orEmpty()
                     val bullets = (surface?.get("bullets") as? JsonArray)
-                        ?.mapNotNull { it.jsonPrimitive.content }.orEmpty()
-                    val deepMd = (card["deep_layers"] as? JsonArray)?.firstOrNull()?.jsonObject
-                        ?.get("markdown")?.jsonPrimitive?.content.orEmpty()
+                        ?.mapNotNull { it.strOrNull }.orEmpty()
+                    val deepMd = (card["deep_layers"] as? JsonArray)?.firstOrNull().objOrNull
+                        ?.get("markdown").strOrNull.orEmpty()
                     val combined = buildString {
                         if (headline.isNotBlank()) append(headline)
                         if (bullets.isNotEmpty()) {
@@ -843,11 +850,11 @@ class BiolabLiveSocketClient(
                     }.trim()
                     if (combined.isBlank()) return@use false
 
-                    val lead = card["lead_model"]?.jsonPrimitive?.content ?: "claude-sonnet-5-5"
-                    val pTok = card["prompt_tokens"]?.jsonPrimitive?.intOrNull
+                    val lead = card["lead_model"].strOrNull ?: "claude-sonnet-5-5"
+                    val pTok = card["prompt_tokens"].intSafeOrNull
                         ?: AiTextCleaner.estimateHonestTokens(PURE_STATIC_V15_SYSTEM_PREFIX + question + dynamicFooter)
-                    val cachedTok = card["cached_tokens"]?.jsonPrimitive?.intOrNull ?: 0
-                    val cTok = card["completion_tokens"]?.jsonPrimitive?.intOrNull
+                    val cachedTok = card["cached_tokens"].intSafeOrNull ?: 0
+                    val cTok = card["completion_tokens"].intSafeOrNull
                         ?: AiTextCleaner.estimateHonestTokens(combined)
                     deliverCleanDirectAnswer(turnId, combined, lead, "Sidang Sonnet 5.5 × Sol 6.2", pTok, cachedTok, cTok, started, null)
                     true
@@ -885,18 +892,18 @@ class BiolabLiveSocketClient(
         val nexusChatWorked = runCatching {
             httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use false
-                val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                val rawAns = root["answer"]?.jsonPrimitive?.content.orEmpty()
+                val root = (json.parseToJsonElement(resp.body?.string().orEmpty()).objOrNull ?: buildJsonObject {})
+                val rawAns = root["answer"].strOrNull.orEmpty()
                 if (rawAns.isBlank()) return@use false
-                val lead = root["lead_model"]?.jsonPrimitive?.content ?: preferredModel
-                val pTok = root["prompt_tokens"]?.jsonPrimitive?.intOrNull
+                val lead = root["lead_model"].strOrNull ?: preferredModel
+                val pTok = root["prompt_tokens"].intSafeOrNull
                     ?: AiTextCleaner.estimateHonestTokens(PURE_STATIC_V15_SYSTEM_PREFIX + question + dynamicFooter)
-                val cachedTok = root["cached_tokens"]?.jsonPrimitive?.intOrNull ?: 0
-                val cTok = root["completion_tokens"]?.jsonPrimitive?.intOrNull
+                val cachedTok = root["cached_tokens"].intSafeOrNull ?: 0
+                val cTok = root["completion_tokens"].intSafeOrNull
                     ?: AiTextCleaner.estimateHonestTokens(rawAns)
-                val memSaved = root["memory_saved"]?.jsonPrimitive?.booleanOrNull == true
+                val memSaved = root["memory_saved"].boolSafeOrNull == true
                 val memOps = (root["memory_ops"] as? JsonArray)
-                    ?.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }.orEmpty()
+                    ?.mapNotNull { runCatching { it.strOrNull }.getOrNull() }.orEmpty()
                 val memBadge = AiTextCleaner.formatMemoryBadge(memSaved, memOps)
                 val routeTag = if (cachedTok > 0) "Nexus v1.5 · Cache Hit" else "Nexus v1.5 Global Vector"
                 deliverCleanDirectAnswer(turnId, rawAns, lead, routeTag, pTok, cachedTok, cTok, started, memBadge)
@@ -932,13 +939,13 @@ class BiolabLiveSocketClient(
                         return@use true
                     }
                     if (!resp.isSuccessful) return@use false
-                    val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                    val rawAns = root["answer"]?.jsonPrimitive?.content
-                        ?: root["message"]?.jsonPrimitive?.content.orEmpty()
+                    val root = (json.parseToJsonElement(resp.body?.string().orEmpty()).objOrNull ?: buildJsonObject {})
+                    val rawAns = root["answer"].strOrNull
+                        ?: root["message"].strOrNull.orEmpty()
                     if (rawAns.isBlank()) return@use false
 
-                    val modelUsed = root["modelId"]?.jsonPrimitive?.content
-                        ?: root["lead_model"]?.jsonPrimitive?.content
+                    val modelUsed = root["modelId"].strOrNull
+                        ?: root["lead_model"].strOrNull
                         ?: preferredModel
                     val pTok = AiTextCleaner.estimateHonestTokens(question + dynamicFooter)
                     val cTok = AiTextCleaner.estimateHonestTokens(rawAns)

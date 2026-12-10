@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import id.gayuh.biolab.data.AiTextCleaner
 import id.gayuh.biolab.data.BiolabSyncRepository
 import id.gayuh.biolab.data.SemanticTone
 import id.gayuh.biolab.ui.theme.GlassCard
@@ -67,12 +68,7 @@ private fun signHmac180(secret: String, ts: Long, rawBody: String): String {
 
 private fun cleanProse180(raw: String): String {
     if (raw.isBlank()) return ""
-    return raw
-        .replace(Regex("(?is)<(?:deep_layers|memory_extract|vault_ops)>.*?(?:</(?:deep_layers|memory_extract|vault_ops)>|$)"), "")
-        .replace(Regex("```(?:json|deep_layers|logger|memory_op|vault_ops)[\\s\\S]*?```", RegexOption.IGNORE_CASE), "")
-        .replace(Regex("\\*?\\(\\s*Di\\s+luar\\s+pustaka\\s+proyek\\.?\\s*\\)\\*?", RegexOption.IGNORE_CASE), "")
-        .replace(Regex("\\*\\*(.*?)\\*\\*"), "$1")
-        .trim()
+    return AiTextCleaner.stripLoggerAndArtifacts(raw).first
 }
 
 private data class DailyActionCardItem(
@@ -494,7 +490,7 @@ private suspend fun askHomeAi180(
         .url("${nexusUrl.trim().trimEnd('/')}/v1/biolab-chat")
         .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
     if (syncToken.isNotBlank()) rb.header("X-Biolab-Token", syncToken)
-    if (hmacSecret.isNotBlank()) {
+    else if (hmacSecret.isNotBlank()) {
         val ts = System.currentTimeMillis()
         rb.header("X-Nexus-Timestamp", ts.toString())
         rb.header("X-Nexus-Signature", signHmac180(hmacSecret, ts, body))
@@ -734,7 +730,7 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
                                     Text(card.sourceBadge, color = p.textMuted, fontSize = 9.8.sp)
                                 }
                                 Spacer(Modifier.height(4.dp))
-                                Text(card.text, color = p.textPrimary, fontSize = 12.1.sp, lineHeight = 17.5.sp)
+                                Text(AiTextCleaner.tidyUiCardText(card.text), color = p.textPrimary, fontSize = 12.6.sp, lineHeight = 19.sp)
                             }
                         }
                     }
@@ -747,7 +743,7 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Wawasan AI & Skema Olah Data", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("Sovereign Global Vector v1.5.0 · 3-Cortex Cloud", color = p.textMuted, fontSize = 11.3.sp)
+                    Text("Memori Vektor Global v1.8.2 · 3-Cortex Cloud", color = p.textMuted, fontSize = 11.5.sp)
                 }
                 UiPill(text = if (showSchema) "Skema AI ▲" else "Skema AI ▼", tone = SemanticTone.SPORT, onClick = { showSchema = !showSchema })
             }
@@ -801,13 +797,13 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
                 WhisperBox(padding = PaddingValues(12.dp), cornerRadius = 15.dp) {
                     Text("SINTESIS LIVE 3-CORTEX ($liveAiMeta)", color = p.indigoSport, fontSize = 10.2.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(4.dp))
-                    Text(text = liveAiText, color = p.textPrimary, fontSize = 12.6.sp, lineHeight = 18.5.sp)
+                    FormattedAiMessageText(rawText = liveAiText, fontSize = 13.2.sp, lineHeight = 20.2.sp)
                 }
             }
             Spacer(Modifier.height(10.dp))
             val headline = snap?.quadPatternLabel?.takeIf { it.isNotBlank() }?.let { "$it ($curQuadLabel)" }
                 ?: "Keseimbangan Otonom $curQuadLabel · HRV 7-Hari ${gf0(hrv7Avg)} ms"
-            val detail = snap?.quadPrescription?.takeIf { it.isNotBlank() }
+            val detail = snap?.quadPrescription?.takeIf { it.isNotBlank() }?.let { AiTextCleaner.tidyUiCardText(it) }
                 ?: "Pemulihan saraf (RHR 7-hari $rhr7Avg bpm) dipantau langsung terhadap pita kebiasaan 28 harimu."
             WhisperBox(
                 padding = PaddingValues(13.dp),
@@ -823,7 +819,7 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
                 Spacer(Modifier.height(4.dp))
                 Text(headline, color = p.textPrimary, fontSize = 13.2.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(3.dp))
-                Text(detail, color = p.textSecondary, fontSize = 12.sp, lineHeight = 17.6.sp)
+                Text(detail, color = p.textSecondary, fontSize = 12.5.sp, lineHeight = 19.sp)
             }
         }
 
@@ -1107,7 +1103,7 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
                     }
                     if (snap.intermitenCooldownNote.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
-                        Text(snap.intermitenCooldownNote, color = p.textSecondary, fontSize = 11.4.sp, lineHeight = 16.5.sp)
+                        Text(AiTextCleaner.tidyUiCardText(snap.intermitenCooldownNote), color = p.textSecondary, fontSize = 12.sp, lineHeight = 18.2.sp)
                     }
                 }
 
@@ -1116,7 +1112,7 @@ fun GayuhHealthV17HomeWawasanAndParitySection(
                     WhisperBox(padding = PaddingValues(12.dp), cornerRadius = 15.dp) {
                         if (snap.thermalLastSessionTitle.isNotBlank()) {
                             Text(
-                                text = "Koreksi Panas & Udara Personal (Theil-Sen): ${snap.thermalLastSessionTitle} pada Heat Index ${gf1(snap.thermalHeatIndexC)}°C${if (snap.thermalPm25 > 0) " · PM2.5 ${gf0(snap.thermalPm25)} µg/m³" else ""} -> EF murni ${String.format(ID_LOC_180, "%.4f", snap.thermalEfCorrected)}.",
+                                text = "Koreksi Panas & Udara Personal (Theil-Sen): ${snap.thermalLastSessionTitle} pada Heat Index ${gf1(snap.thermalHeatIndexC)}°C${if (snap.thermalPm25 > 0) " · PM2.5 ${gf0(snap.thermalPm25)} µg/m³" else ""} → EF murni ${String.format(ID_LOC_180, "%.4f", snap.thermalEfCorrected)}.",
                                 color = p.textPrimary,
                                 fontSize = 11.7.sp,
                                 lineHeight = 16.8.sp

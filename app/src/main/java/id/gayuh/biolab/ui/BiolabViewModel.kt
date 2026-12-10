@@ -224,7 +224,7 @@ class BiolabViewModel(app: Application) : AndroidViewModel(app), BiolabLiveTurnL
             id = "welcome_v18",
             isUser = false,
             text = if (hasAuth) {
-                "Hai Gayuh, terhubung ke Memori Vektor Global v1.5.0 & BioLab Garmin. Mau diskusi apa hari ini?"
+                "Hai Gayuh, data Garmin & catatanmu sudah siap. Mau cek apa hari ini?"
             } else {
                 "Hubungkan token BioLab atau API key di Setelan untuk mulai ngobrol dan menarik data Garmin aslimu."
             },

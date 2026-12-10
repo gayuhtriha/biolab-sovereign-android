@@ -939,7 +939,7 @@ private fun CleanFloatingAskCapsule(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (state.unhingedFreeAiMode) "Diskusi AI · Memori Global v1.5" else "Diskusi AI · Fokus Fisiologi",
+                            text = if (state.unhingedFreeAiMode) "Diskusi AI · Memori Global v1.8.2" else "Diskusi AI · Fokus Fisiologi",
                             color = p.textPrimary,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -1621,7 +1621,7 @@ private fun TrendsSleepAndAdaptivePlanSection(state: BiolabUiState) {
         }
         if (summary.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
-            Text(summary, color = p.textSecondary, fontSize = 12.2.sp, lineHeight = 18.sp)
+            Text(AiTextCleaner.tidyUiCardText(summary), color = p.textSecondary, fontSize = 12.6.sp, lineHeight = 19.2.sp)
         }
     }
 }
@@ -2110,7 +2110,7 @@ private fun GlobalVectorMemoryVaultSection(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Brankas Memori Vektor Global (v1.5.0)",
+                    text = "Brankas Memori Vektor Global (v1.8.2)",
                     color = p.textPrimary,
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.SemiBold
@@ -2226,10 +2226,10 @@ private fun GlobalVectorMemoryVaultSection(
                     }
                     Spacer(Modifier.height(5.dp))
                     Text(
-                        text = h.cleanFact,
+                        text = AiTextCleaner.tidyUiCardText(h.cleanFact),
                         color = p.textPrimary,
-                        fontSize = 12.4.sp,
-                        lineHeight = 17.5.sp
+                        fontSize = 12.8.sp,
+                        lineHeight = 19.sp
                     )
                 }
             }
@@ -2266,7 +2266,7 @@ private fun GlobalVectorMemoryVaultSection(
                         UiPill(text = "Arsip", onClick = { onArchiveVector(v.id) })
                     }
                     Spacer(Modifier.height(4.dp))
-                    Text(v.summary, color = p.textPrimary, fontSize = 12.sp, lineHeight = 17.sp)
+                    Text(AiTextCleaner.tidyUiCardText(v.summary), color = p.textPrimary, fontSize = 12.5.sp, lineHeight = 18.8.sp)
                 }
             }
         }
@@ -2310,7 +2310,7 @@ private fun ActivityDetailSheetDialog(
                 GlassCard(padding = PaddingValues(16.dp)) {
                     Text("Analisis Pasca-Olahraga BioLab", color = p.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
-                    Text(session.insightExecution, color = p.textSecondary, fontSize = 12.6.sp, lineHeight = 18.5.sp)
+                    Text(AiTextCleaner.tidyUiCardText(session.insightExecution), color = p.textSecondary, fontSize = 13.sp, lineHeight = 19.8.sp)
                 }
             }
 
@@ -2433,7 +2433,7 @@ private fun SettingsTtsAndApiKeysDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Setelan Gayuh Health v1.8.0", color = p.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("Setelan Gayuh Health v1.8.1", color = p.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     UiPill("Tutup", onClick = onDismiss)
                 }
 

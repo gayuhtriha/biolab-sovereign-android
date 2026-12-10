@@ -15,8 +15,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.(json.objOrNull ?: buildJsonObject {})
 import kotlinx.serialization.json.longOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -167,12 +166,12 @@ class BiolabSyncRepository(
             ).build()
             val preJson = httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                (json.parseToJsonElement(resp.body?.string().orEmpty()).objOrNull ?: buildJsonObject {})
             } ?: return@withContext null
 
-            val r2Key = preJson["r2Key"]?.jsonPrimitive?.content.orEmpty()
-            val uploadUrl = preJson["uploadUrl"]?.jsonPrimitive?.content.orEmpty()
-            val fallbackUrl = preJson["fallbackProxyUploadUrl"]?.jsonPrimitive?.content.orEmpty()
+            val r2Key = preJson["r2Key"].strOrNull.orEmpty()
+            val uploadUrl = preJson["uploadUrl"].strOrNull.orEmpty()
+            val fallbackUrl = preJson["fallbackProxyUploadUrl"].strOrNull.orEmpty()
             if (r2Key.isBlank()) return@withContext null
 
             val media = mimeType.ifBlank { "application/octet-stream" }.toMediaType()
@@ -244,8 +243,8 @@ class BiolabSyncRepository(
                 if (!resp.isSuccessful) {
                     return@use emptyList<LabMcuExtractedDraft>() to "Server ekstraksi mengembalikan HTTP ${resp.code}."
                 }
-                val ans = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["answer"]
-                    ?.jsonPrimitive?.content.orEmpty()
+                val ans = (json.parseToJsonElement(resp.body?.string().orEmpty()).objOrNull ?: buildJsonObject {})["answer"]
+                    .strOrNull.orEmpty()
                 if (ans.contains("TIDAK_ADA_ANGKA_LAB", ignoreCase = true) || ans.isBlank()) {
                     val r2Info = if (!r2Key.isNullOrBlank()) " Berkas sudah tersimpan aman di Cloud R2 ($r2Key)." else ""
                     return@use emptyList<LabMcuExtractedDraft>() to "Belum ditemukan baris angka biomarker otomatis.$r2Info Kamu bisa mengisi draf manual di bawah."
@@ -311,13 +310,13 @@ class BiolabSyncRepository(
                         summaryLine = "HTTP ${resp.code}: pastikan DEVICE_HMAC_SECRET aktif di Setelan."
                     )
                 }
-                val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                val root = (json.parseToJsonElement(resp.body?.string().orEmpty()).objOrNull ?: buildJsonObject {})
                 val habitsArr = root["habits"] as? JsonArray ?: JsonArray(emptyList())
                 val vectorsArr = root["vault_items"] as? JsonArray ?: JsonArray(emptyList())
 
                 val habits = habitsArr.mapNotNull { el ->
                     val ho = el as? JsonObject ?: return@mapNotNull null
-                    val rawStmt = ho["rule_statement"]?.jsonPrimitive?.content.orEmpty()
+                    val rawStmt = ho["rule_statement"].strOrNull.orEmpty()
                     if (rawStmt.isBlank()) return@mapNotNull null
                     val m = HABIT_META_RE.matchEntire(rawStmt.trim())
                     val pinned = m?.groupValues?.getOrNull(1)?.isNotBlank() == true || rawStmt.contains("[PINNED]", true)
@@ -325,25 +324,25 @@ class BiolabSyncRepository(
                     val ver = m?.groupValues?.getOrNull(3)?.toIntOrNull() ?: 1
                     val clean = m?.groupValues?.getOrNull(4)?.trim().takeUnless { it.isNullOrBlank() } ?: rawStmt
                     GlobalVaultHabitItem(
-                        id = ho["id"]?.jsonPrimitive?.content ?: return@mapNotNull null,
-                        domainScope = ho["domain_scope"]?.jsonPrimitive?.content ?: "GLOBAL",
+                        id = ho["id"].strOrNull ?: return@mapNotNull null,
+                        domainScope = ho["domain_scope"].strOrNull ?: "GLOBAL",
                         rawStatement = rawStmt,
                         cleanFact = clean,
                         topicKey = topic,
                         version = ver,
                         pinned = pinned,
-                        confidence = ho["confidence"]?.jsonPrimitive?.doubleOrNull ?: 0.95
+                        confidence = ho["confidence"].doubleSafeOrNull ?: 0.95
                     )
                 }
 
                 val vectors = vectorsArr.mapNotNull { el ->
                     val vo = el as? JsonObject ?: return@mapNotNull null
-                    val sum = vo["distilled_summary"]?.jsonPrimitive?.content.orEmpty()
+                    val sum = vo["distilled_summary"].strOrNull.orEmpty()
                     if (sum.isBlank()) return@mapNotNull null
                     GlobalVaultVectorItem(
-                        id = vo["id"]?.jsonPrimitive?.content ?: return@mapNotNull null,
-                        category = vo["category"]?.jsonPrimitive?.content ?: "BIOLAB",
-                        title = vo["title"]?.jsonPrimitive?.content ?: "Memori Vektor",
+                        id = vo["id"].strOrNull ?: return@mapNotNull null,
+                        category = vo["category"].strOrNull ?: "BIOLAB",
+                        title = vo["title"].strOrNull ?: "Memori Vektor",
                         summary = sum
                     )
                 }
@@ -432,10 +431,10 @@ class BiolabSyncRepository(
                 body
             ).build()
             httpClient.newCall(req).execute().use { resp ->
-                val o = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                val dh = o["deduplicated_habits"]?.jsonPrimitive?.intOrNull ?: 0
-                val dv = o["deduplicated_vectors"]?.jsonPrimitive?.intOrNull ?: 0
-                val rem = o["remaining_active_habits"]?.jsonPrimitive?.intOrNull ?: 0
+                val o = (json.parseToJsonElement(resp.body?.string().orEmpty()).objOrNull ?: buildJsonObject {})
+                val dh = o["deduplicated_habits"].intSafeOrNull ?: 0
+                val dv = o["deduplicated_vectors"].intSafeOrNull ?: 0
+                val rem = o["remaining_active_habits"].intSafeOrNull ?: 0
                 "Konsolidasi selesai: $dh duplikat kanon & $dv vektor dibersihkan ($rem memori aktif)."
             }
         }.getOrElse { "Gagal konsolidasi: ${it.message}" }
@@ -446,9 +445,9 @@ class BiolabSyncRepository(
         runCatching {
             val (code, raw) = callBiolabAction("getLaporanPdfUnduhan")
             if (code !in 200..299 || raw.isBlank()) return@withContext current
-            val root = json.parseToJsonElement(raw).jsonObject
-            val payload = root["result"]?.jsonObject ?: root["data"]?.jsonObject ?: root
-            val lastPub = payload["tanggalTeks"]?.jsonPrimitive?.content?.takeIf { it != "—" && it.isNotBlank() }
+            val root = (json.parseToJsonElement(raw).objOrNull ?: buildJsonObject {})
+            val payload = root["result"].objOrNull ?: root["data"].objOrNull ?: root
+            val lastPub = payload["tanggalTeks"].strOrNull?.takeIf { it != "—" && it.isNotBlank() }
             val berkasArr = payload["berkas"] as? JsonArray ?: return@withContext current.copy(lastPublishedText = lastPub)
 
             val defaults = listOf(
@@ -458,14 +457,14 @@ class BiolabSyncRepository(
             )
             val updatedReports = defaults.map { (id, label) ->
                 val found = berkasArr.firstOrNull {
-                    it.jsonObject["id"]?.jsonPrimitive?.content == id
-                }?.jsonObject
+                    it.objOrNull?.get("id").strOrNull == id
+                }.objOrNull
                 PdfReportMeta(
                     id = id,
                     label = label,
-                    periodText = found?.get("periodeTeks")?.jsonPrimitive?.content,
-                    fileName = found?.get("namaBerkas")?.jsonPrimitive?.content ?: "Gayuh-BioLab-$id.pdf",
-                    downloadUrl = found?.get("urlUnduh")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
+                    periodText = found?.get("periodeTeks").strOrNull,
+                    fileName = found?.get("namaBerkas").strOrNull ?: "Gayuh-BioLab-$id.pdf",
+                    downloadUrl = found?.get("urlUnduh").strOrNull?.takeIf { it.isNotBlank() && it != "null" }
                 )
             }
             current.copy(lastPublishedText = lastPub, reports = updatedReports)
@@ -554,8 +553,8 @@ class BiolabSyncRepository(
         return runCatching {
             val (code, raw) = callBiolabAction("n1StatusUji")
             if (code !in 200..299 || raw.isBlank()) return@runCatching ActiveN1TrialState()
-            val root = json.parseToJsonElement(raw).jsonObject
-            val payload = root["result"]?.jsonObject ?: root["data"]?.jsonObject ?: root
+            val root = (json.parseToJsonElement(raw).objOrNull ?: buildJsonObject {})
+            val payload = root["result"].objOrNull ?: root["data"].objOrNull ?: root
             val activeObj = (payload["aktif"] as? JsonObject) ?: (payload["trial"] as? JsonObject)
             if (activeObj == null) {
                 ActiveN1TrialState(
@@ -563,14 +562,14 @@ class BiolabSyncRepository(
                     statusText = "Tidak ada uji mandiri yang sedang berjalan saat ini."
                 )
             } else {
-                val id = activeObj["id"]?.jsonPrimitive?.content ?: activeObj["trialId"]?.jsonPrimitive?.content
-                val title = activeObj["judul"]?.jsonPrimitive?.content
-                    ?: activeObj["nama"]?.jsonPrimitive?.content
+                val id = activeObj["id"].strOrNull ?: activeObj["trialId"].strOrNull
+                val title = activeObj["judul"].strOrNull
+                    ?: activeObj["nama"].strOrNull
                     ?: "Uji Mandiri Aktif"
-                val done = activeObj["hariTercatat"]?.jsonPrimitive?.intOrNull
-                    ?: activeObj["patuhCount"]?.jsonPrimitive?.intOrNull ?: 0
-                val target = activeObj["targetHari"]?.jsonPrimitive?.intOrNull
-                    ?: activeObj["durasiHari"]?.jsonPrimitive?.intOrNull ?: 7
+                val done = activeObj["hariTercatat"].intSafeOrNull
+                    ?: activeObj["patuhCount"].intSafeOrNull ?: 0
+                val target = activeObj["targetHari"].intSafeOrNull
+                    ?: activeObj["durasiHari"].intSafeOrNull ?: 7
                 ActiveN1TrialState(
                     isActive = true,
                     trialId = id,
@@ -590,8 +589,8 @@ class BiolabSyncRepository(
         runCatching {
             val (code, raw) = callBiolabAction("refreshFromGarmin")
             if (code in 200..299) {
-                val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
-                val taskId = obj?.get("taskId")?.jsonPrimitive?.content
+                val obj = runCatching { (json.parseToJsonElement(raw).objOrNull ?: buildJsonObject {}) }.getOrNull()
+                val taskId = obj?.get("taskId").strOrNull
                 true to if (!taskId.isNullOrBlank()) {
                     "Pipeline Garmin dimulai (Task $taskId) — data baru otomatis terbit dalam ~1-2 menit"
                 } else {
@@ -914,7 +913,7 @@ class BiolabSyncRepository(
             }.getOrNull()
             val dt = System.currentTimeMillis() - t0
             if (vRes != null && vRes.first in 200..299) {
-                val obj = runCatching { json.parseToJsonElement(vRes.second).jsonObject }.getOrNull()
+                val obj = runCatching { (json.parseToJsonElement(vRes.second).objOrNull ?: buildJsonObject {}) }.getOrNull()
                 val habitsCnt = (obj?.get("habits") as? JsonArray)?.size ?: 0
                 val vecCnt = (obj?.get("vault_items") as? JsonArray)?.size ?: 0
                 lines.add("• Global Vector Vault v1.5.0: Terbuka ($dt ms) [$habitsCnt kanon, $vecCnt vektor 1024-d]")
@@ -995,10 +994,10 @@ class BiolabSyncRepository(
             runCatching {
                 val (stCode, stRaw) = callBiolabAction("getSyncStatus")
                 if (stCode in 200..299 && stRaw.isNotBlank()) {
-                    val stObj = json.parseToJsonElement(stRaw).jsonObject
-                    val stStr = stObj["status"]?.jsonPrimitive?.content.orEmpty()
+                    val stObj = (json.parseToJsonElement(stRaw).objOrNull ?: buildJsonObject {})
+                    val stStr = stObj["status"].strOrNull.orEmpty()
                     remoteRunning = stStr == "berjalan"
-                    liveSyncId = stObj["syncId"]?.jsonPrimitive?.intOrNull ?: liveSyncId
+                    liveSyncId = stObj["syncId"].intSafeOrNull ?: liveSyncId
                     if (stStr == "sukses" && liveSyncId > vault.lastKnownSyncId && vault.lastKnownSyncId > 0) {
                         runCatching { callBiolabAction("muatHasilSinkron") }
                     }
@@ -1037,21 +1036,21 @@ class BiolabSyncRepository(
                 ).build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
-                        val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                        val root = (json.parseToJsonElement(resp.body?.string().orEmpty()).objOrNull ?: buildJsonObject {})
                         val recentArr = root["biolab_recent"] as? JsonArray
                         val kvState = root["biolab_kv_state"] as? JsonObject
                         var count = 0
                         recentArr?.forEach { el ->
-                            val o = el.jsonObject
-                            val dt = o["metric_date"]?.jsonPrimitive?.content ?: return@forEach
-                            val hrv = o["hrv_overnight_ms"]?.jsonPrimitive?.doubleOrNull ?: return@forEach
-                            val rhr = o["rhr_bpm"]?.jsonPrimitive?.intOrNull ?: 0
-                            val slpScore = o["recovery_sleep_score"]?.jsonPrimitive?.intOrNull ?: 0
-                            val rdy = o["readiness_index"]?.jsonPrimitive?.intOrNull ?: 0
+                            val o = (el.objOrNull ?: buildJsonObject {})
+                            val dt = o["metric_date"].strOrNull ?: return@forEach
+                            val hrv = o["hrv_overnight_ms"].doubleSafeOrNull ?: return@forEach
+                            val rhr = o["rhr_bpm"].intSafeOrNull ?: 0
+                            val slpScore = o["recovery_sleep_score"].intSafeOrNull ?: 0
+                            val rdy = o["readiness_index"].intSafeOrNull ?: 0
                             val sm = o["summary"] as? JsonObject
-                            val slpH = sm?.get("sleep_hours")?.jsonPrimitive?.doubleOrNull ?: 0.0
+                            val slpH = sm?.get("sleep_hours").doubleSafeOrNull ?: 0.0
                             val offWrist = slpH < 1.0
-                            val steps = sm?.get("steps")?.jsonPrimitive?.intOrNull ?: 0
+                            val steps = sm?.get("steps").intSafeOrNull ?: 0
                             localStore.upsertDailyRow(
                                 DailyBiometricRow(
                                     date = dt,
@@ -1073,8 +1072,8 @@ class BiolabSyncRepository(
                             )
                             count++
                         }
-                        val latestDate = kvState?.get("metric_date")?.jsonPrimitive?.content
-                            ?: recentArr?.firstOrNull()?.jsonObject?.get("metric_date")?.jsonPrimitive?.content
+                        val latestDate = kvState?.get("metric_date").strOrNull
+                            ?: recentArr?.firstOrNull().objOrNull?.get("metric_date").strOrNull
                             ?: nowWibHHmm()
                         if (count > 0) {
                             vault.hasEverSyncedLiveGarmin = true
@@ -1118,16 +1117,16 @@ class BiolabSyncRepository(
         val rawLatLon = ptsArr.mapNotNull { el ->
             val pair = el as? JsonArray ?: return@mapNotNull null
             if (pair.size >= 2) {
-                val lat = pair[0].jsonPrimitive.doubleOrNull ?: return@mapNotNull null
-                val lon = pair[1].jsonPrimitive.doubleOrNull ?: return@mapNotNull null
+                val lat = pair[0].doubleSafeOrNull ?: return@mapNotNull null
+                val lon = pair[1].doubleSafeOrNull ?: return@mapNotNull null
                 lat to lon
             } else null
         }
         if (rawLatLon.size < 3) return emptyList()
-        val minLat = routeObj["minLat"]?.jsonPrimitive?.doubleOrNull ?: rawLatLon.minOf { it.first }
-        val maxLat = routeObj["maxLat"]?.jsonPrimitive?.doubleOrNull ?: rawLatLon.maxOf { it.first }
-        val minLon = routeObj["minLon"]?.jsonPrimitive?.doubleOrNull ?: rawLatLon.minOf { it.second }
-        val maxLon = routeObj["maxLon"]?.jsonPrimitive?.doubleOrNull ?: rawLatLon.maxOf { it.second }
+        val minLat = routeObj["minLat"].doubleSafeOrNull ?: rawLatLon.minOf { it.first }
+        val maxLat = routeObj["maxLat"].doubleSafeOrNull ?: rawLatLon.maxOf { it.first }
+        val minLon = routeObj["minLon"].doubleSafeOrNull ?: rawLatLon.minOf { it.second }
+        val maxLon = routeObj["maxLon"].doubleSafeOrNull ?: rawLatLon.maxOf { it.second }
         val latSpan = max(0.0001, maxLat - minLat)
         val lonSpan = max(0.0001, maxLon - minLon)
 
@@ -1148,43 +1147,43 @@ class BiolabSyncRepository(
         fallbackSyncId: Int
     ): SyncOutcome {
         return runCatching {
-            val root = json.parseToJsonElement(raw).jsonObject
-            val payload = root["result"]?.jsonObject ?: root["data"]?.jsonObject ?: root
+            val root = (json.parseToJsonElement(raw).objOrNull ?: buildJsonObject {})
+            val payload = root["result"].objOrNull ?: root["data"].objOrNull ?: root
             val rawDaysArr = payload["days"] as? JsonArray ?: JsonArray(emptyList())
             val actsArr = payload["activities"] as? JsonArray ?: JsonArray(emptyList())
             val actDetailsObj = payload["activityDetails"] as? JsonObject
-            val pascaPerActObj = payload["analisisPascaOlahraga"]?.jsonObject?.get("perAktivitas") as? JsonObject
+            val pascaPerActObj = payload["analisisPascaOlahraga"].objOrNull?.get("perAktivitas") as? JsonObject
             val savedSrpeMap = localStore.getSavedSrpeMap()
 
             // GH-BUG-02 FIX: Read authoritative server `kesiapan` (`skor = 42`, `zona = "Kuning"`, `alasan`)!
             val kesiapanObj = payload["kesiapan"] as? JsonObject
-            val serverReadinessDate = kesiapanObj?.get("tanggal")?.jsonPrimitive?.content
-            val serverReadinessScore = kesiapanObj?.get("skor")?.jsonPrimitive?.doubleOrNull?.roundToInt()
-            val serverReadinessZone = kesiapanObj?.get("zona")?.jsonPrimitive?.content
-            val serverReadinessReason = kesiapanObj?.get("alasan")?.jsonPrimitive?.content
-            val serverReadinessDirection = kesiapanObj?.get("arahAktivitas")?.jsonPrimitive?.content
+            val serverReadinessDate = kesiapanObj?.get("tanggal").strOrNull
+            val serverReadinessScore = kesiapanObj?.get("skor").doubleSafeOrNull?.roundToInt()
+            val serverReadinessZone = kesiapanObj?.get("zona").strOrNull
+            val serverReadinessReason = kesiapanObj?.get("alasan").strOrNull
+            val serverReadinessDirection = kesiapanObj?.get("arahAktivitas").strOrNull
 
             val bebanObj = payload["bebanLatihan"] as? JsonObject
             val trimpByDate = mutableMapOf<String, Double>()
             (bebanObj?.get("seri28Hari") as? JsonArray)?.forEach { item ->
-                val o = item.jsonObject
-                val dt = o["tanggal"]?.jsonPrimitive?.content ?: return@forEach
-                val tr = o["trimp"]?.jsonPrimitive?.doubleOrNull ?: return@forEach
+                val o = (item.objOrNull ?: buildJsonObject {})
+                val dt = o["tanggal"].strOrNull ?: return@forEach
+                val tr = o["trimp"].doubleSafeOrNull ?: return@forEach
                 trimpByDate[dt] = tr
             }
 
             // GH-BUG-06 FIX: Full 7-category sport classification + GPS route + post-sport analysis + saved sRPE!
             val parsedSessions = mutableListOf<SportSessionRecord>()
             for (actEl in actsArr.take(40)) {
-                val a = actEl.jsonObject
-                val actId = a["id"]?.jsonPrimitive?.content ?: continue
+                val a = (actEl.objOrNull ?: buildJsonObject {})
+                val actId = a["id"].strOrNull ?: continue
                 val detailObj = actDetailsObj?.get(actId) as? JsonObject
                 val pascaObj = pascaPerActObj?.get(actId) as? JsonObject
-                val startLocal = a["startLocal"]?.jsonPrimitive?.content ?: ""
+                val startLocal = a["startLocal"].strOrNull ?: ""
                 val datePart = if (startLocal.length >= 10) startLocal.substring(0, 10) else "Terbaru"
                 val timePart = if (startLocal.length >= 16) "${startLocal.substring(11, 16)} WIB" else "WIB"
-                val rawKat = a["kategori"]?.jsonPrimitive?.content.orEmpty().lowercase()
-                val rawType = a["type"]?.jsonPrimitive?.content.orEmpty().lowercase()
+                val rawKat = a["kategori"].strOrNull.orEmpty().lowercase()
+                val rawType = a["type"].strOrNull.orEmpty().lowercase()
 
                 val cat = when {
                     rawKat == "trail_running" || rawType.contains("trail") -> "trail"
@@ -1204,12 +1203,12 @@ class BiolabSyncRepository(
                     "renang" -> "Renang FR965"
                     else -> rawType.replaceFirstChar { it.uppercase() }.ifBlank { "Olahraga FR965" }
                 }
-                val title = a["name"]?.jsonPrimitive?.content
-                    ?: a["activityName"]?.jsonPrimitive?.content
+                val title = a["name"].strOrNull
+                    ?: a["activityName"].strOrNull
                     ?: badge
-                val durSec = a["durationSeconds"]?.jsonPrimitive?.doubleOrNull ?: 0.0
+                val durSec = a["durationSeconds"].doubleSafeOrNull ?: 0.0
                 val durMin = ((durSec / 60.0) * 10.0).roundToInt() / 10.0
-                val distMeters = a["distanceMeters"]?.jsonPrimitive?.doubleOrNull
+                val distMeters = a["distanceMeters"].doubleSafeOrNull
                 val distKm = if (distMeters != null && distMeters >= 100.0 && cat != "tenis") {
                     ((distMeters / 1000.0) * 100.0).roundToInt() / 100.0
                 } else null
@@ -1228,40 +1227,40 @@ class BiolabSyncRepository(
                     }
                     else -> null
                 }
-                val avgHr = a["avgHeartRate"]?.jsonPrimitive?.doubleOrNull?.roundToInt() ?: 0
-                val maxHr = a["maxHeartRate"]?.jsonPrimitive?.doubleOrNull?.roundToInt() ?: 0
-                val cad = (a["avgCadenceSpm"]?.jsonPrimitive?.doubleOrNull
-                    ?: detailObj?.get("avgCadenceSpm")?.jsonPrimitive?.doubleOrNull)?.roundToInt()
-                val pow = (a["avgPower"]?.jsonPrimitive?.doubleOrNull
-                    ?: detailObj?.get("avgPower")?.jsonPrimitive?.doubleOrNull)?.roundToInt()
-                val gct = detailObj?.get("groundContactTimeMs")?.jsonPrimitive?.doubleOrNull?.roundToInt()
-                val strideCm = detailObj?.get("strideLengthCm")?.jsonPrimitive?.doubleOrNull
-                val elev = (a["elevationGainMeters"]?.jsonPrimitive?.doubleOrNull
-                    ?: a["elevationGain"]?.jsonPrimitive?.doubleOrNull
-                    ?: detailObj?.get("elevationGain")?.jsonPrimitive?.doubleOrNull)?.roundToInt()
-                val cal = a["calories"]?.jsonPrimitive?.doubleOrNull?.roundToInt()
-                val aerTe = a["aerobicTrainingEffect"]?.jsonPrimitive?.doubleOrNull
-                    ?: detailObj?.get("trainingEffect")?.jsonPrimitive?.doubleOrNull
-                val anaTe = a["anaerobicTrainingEffect"]?.jsonPrimitive?.doubleOrNull
-                    ?: detailObj?.get("anaerobicTrainingEffect")?.jsonPrimitive?.doubleOrNull
-                val trimp = a["trimp"]?.jsonPrimitive?.doubleOrNull
-                    ?: a["activityTrainingLoad"]?.jsonPrimitive?.doubleOrNull
-                    ?: pascaObj?.get("fakta")?.jsonObject?.get("ringkasan")?.jsonObject?.get("beban")?.jsonPrimitive?.doubleOrNull
+                val avgHr = a["avgHeartRate"].doubleSafeOrNull?.roundToInt() ?: 0
+                val maxHr = a["maxHeartRate"].doubleSafeOrNull?.roundToInt() ?: 0
+                val cad = (a["avgCadenceSpm"].doubleSafeOrNull
+                    ?: detailObj?.get("avgCadenceSpm").doubleSafeOrNull)?.roundToInt()
+                val pow = (a["avgPower"].doubleSafeOrNull
+                    ?: detailObj?.get("avgPower").doubleSafeOrNull)?.roundToInt()
+                val gct = detailObj?.get("groundContactTimeMs").doubleSafeOrNull?.roundToInt()
+                val strideCm = detailObj?.get("strideLengthCm").doubleSafeOrNull
+                val elev = (a["elevationGainMeters"].doubleSafeOrNull
+                    ?: a["elevationGain"].doubleSafeOrNull
+                    ?: detailObj?.get("elevationGain").doubleSafeOrNull)?.roundToInt()
+                val cal = a["calories"].doubleSafeOrNull?.roundToInt()
+                val aerTe = a["aerobicTrainingEffect"].doubleSafeOrNull
+                    ?: detailObj?.get("trainingEffect").doubleSafeOrNull
+                val anaTe = a["anaerobicTrainingEffect"].doubleSafeOrNull
+                    ?: detailObj?.get("anaerobicTrainingEffect").doubleSafeOrNull
+                val trimp = a["trimp"].doubleSafeOrNull
+                    ?: a["activityTrainingLoad"].doubleSafeOrNull
+                    ?: pascaObj?.get("fakta").objOrNull?.get("ringkasan").objOrNull?.get("beban").doubleSafeOrNull
                     ?: if (avgHr > 70 && durMin > 0) (durMin * ((avgHr - 60).coerceAtLeast(15) / 85.0) * 1.4) else 0.0
 
                 if (datePart.length == 10 && datePart !in trimpByDate) {
                     trimpByDate[datePart] = (trimpByDate[datePart] ?: 0.0) + trimp
                 }
 
-                val pascaZona = pascaObj?.get("fakta")?.jsonObject?.get("zonaDetak")?.jsonObject?.get("zona")
+                val pascaZona = pascaObj?.get("fakta").objOrNull?.get("zonaDetak").objOrNull?.get("zona")
                 val zonesParsed = parseHrZonesFromActivity(a["hrZones"] ?: pascaZona)
                 val gpsNormalized = parseNormalizedGpsPoints(detailObj?.get("route") as? JsonObject)
                 val savedSrpe = savedSrpeMap[actId]
-                val narasiPasca = pascaObj?.get("narasi")?.jsonPrimitive?.content.orEmpty()
-                val intensityLabel = pascaObj?.get("fakta")?.jsonObject?.get("intensitas")?.jsonObject
-                    ?.get("labelSejenis")?.jsonPrimitive?.content
-                    ?: pascaObj?.get("fakta")?.jsonObject?.get("intensitas")?.jsonObject
-                        ?.get("labelSemua")?.jsonPrimitive?.content
+                val narasiPasca = pascaObj?.get("narasi").strOrNull.orEmpty()
+                val intensityLabel = pascaObj?.get("fakta").objOrNull?.get("intensitas").objOrNull
+                    ?.get("labelSejenis").strOrNull
+                    ?: pascaObj?.get("fakta").objOrNull?.get("intensitas").objOrNull
+                        ?.get("labelSemua").strOrNull
 
                 val rec = SportSessionRecord(
                     id = actId,
@@ -1308,16 +1307,16 @@ class BiolabSyncRepository(
                 localStore.upsertLiveSportSession(rec, startLocal.ifBlank { datePart })
             }
 
-            val excludedDates = (payload["lifeEvents"]?.jsonObject?.get("tanggalDikecualikan") as? JsonArray)
-                ?.mapNotNull { it.jsonPrimitive.content }?.toSet().orEmpty()
+            val excludedDates = (payload["lifeEvents"].objOrNull?.get("tanggalDikecualikan") as? JsonArray)
+                ?.mapNotNull { it.strOrNull }?.toSet().orEmpty()
 
             val dayObjsSorted = rawDaysArr.mapNotNull { it as? JsonObject }
-                .sortedBy { it["date"]?.jsonPrimitive?.content.orEmpty() }
+                .sortedBy { it["date"].strOrNull.orEmpty() }
 
             val atAGlanceObj = payload["atAGlance"] as? JsonObject
-            val glanceDate = atAGlanceObj?.get("date")?.jsonPrimitive?.content
-            val glanceBbWake = atAGlanceObj?.get("bodyBattery")?.jsonObject?.get("atWake")?.jsonPrimitive?.intOrNull
-                ?: atAGlanceObj?.get("bodyBattery")?.jsonObject?.get("current")?.jsonPrimitive?.intOrNull
+            val glanceDate = atAGlanceObj?.get("date").strOrNull
+            val glanceBbWake = atAGlanceObj?.get("bodyBattery").objOrNull?.get("atWake").intSafeOrNull
+                ?: atAGlanceObj?.get("bodyBattery").objOrNull?.get("current").intSafeOrNull
 
             var count = 0
             var lastValidHrv = 60.0
@@ -1325,41 +1324,41 @@ class BiolabSyncRepository(
             val parsedDailyList = mutableListOf<DailyBiometricRow>()
 
             for ((idx, d) in dayObjsSorted.withIndex()) {
-                val date = d["date"]?.jsonPrimitive?.content ?: continue
+                val date = d["date"].strOrNull ?: continue
                 val isLastDay = idx == dayObjsSorted.lastIndex
-                val rawHrv = d["hrvLastNightAvg"]?.jsonPrimitive?.doubleOrNull
-                    ?: d["hrv_ms"]?.jsonPrimitive?.doubleOrNull
-                val rawRhr = d["restingHeartRate"]?.jsonPrimitive?.intOrNull
-                    ?: d["rhr_bpm"]?.jsonPrimitive?.intOrNull
-                if (rawHrv == null && rawRhr == null && d["steps"]?.jsonPrimitive?.intOrNull == null) continue
+                val rawHrv = d["hrvLastNightAvg"].doubleSafeOrNull
+                    ?: d["hrv_ms"].doubleSafeOrNull
+                val rawRhr = d["restingHeartRate"].intSafeOrNull
+                    ?: d["rhr_bpm"].intSafeOrNull
+                if (rawHrv == null && rawRhr == null && d["steps"].intSafeOrNull == null) continue
 
                 val hrv = rawHrv ?: lastValidHrv
                 if (rawHrv != null) lastValidHrv = rawHrv
                 val rhr = rawRhr ?: lastValidRhr
                 if (rawRhr != null) lastValidRhr = rawRhr
 
-                val sleepSec = d["sleepSeconds"]?.jsonPrimitive?.doubleOrNull
-                val rawSleepHours = d["sleepHours"]?.jsonPrimitive?.doubleOrNull
+                val sleepSec = d["sleepSeconds"].doubleSafeOrNull
+                val rawSleepHours = d["sleepHours"].doubleSafeOrNull
                 val sleepHours = when {
                     sleepSec != null && sleepSec >= 1800.0 -> ((sleepSec / 3600.0) * 100.0).roundToInt() / 100.0
                     rawSleepHours != null && rawSleepHours >= 0.5 -> rawSleepHours
                     else -> 0.0
                 }
                 val isOffWristSleep = sleepHours < 1.0
-                val sleepScore = if (isOffWristSleep) 0 else (d["sleepScore"]?.jsonPrimitive?.intOrNull ?: 0)
-                val deepMin = if (isOffWristSleep) 0 else ((d["sleepDeepSeconds"]?.jsonPrimitive?.intOrNull ?: 0) / 60)
-                val remMin = if (isOffWristSleep) 0 else ((d["sleepRemSeconds"]?.jsonPrimitive?.intOrNull ?: 0) / 60)
+                val sleepScore = if (isOffWristSleep) 0 else (d["sleepScore"].intSafeOrNull ?: 0)
+                val deepMin = if (isOffWristSleep) 0 else ((d["sleepDeepSeconds"].intSafeOrNull ?: 0) / 60)
+                val remMin = if (isOffWristSleep) 0 else ((d["sleepRemSeconds"].intSafeOrNull ?: 0) / 60)
                 val bbWake = if (isLastDay && date == glanceDate && glanceBbWake != null && glanceBbWake > 0) {
                     glanceBbWake
                 } else {
-                    d["bodyBatteryMax"]?.jsonPrimitive?.intOrNull ?: 0
+                    d["bodyBatteryMax"].intSafeOrNull ?: 0
                 }
-                val stress = d["stressAvg"]?.jsonPrimitive?.intOrNull ?: 0
-                val respSleep = d["respirasiTidur"]?.jsonPrimitive?.doubleOrNull
-                    ?: d["avgSleepRespiration"]?.jsonPrimitive?.doubleOrNull ?: 0.0
-                val steps = d["steps"]?.jsonPrimitive?.intOrNull ?: 0
-                val dayTrimp = d["trimp"]?.jsonPrimitive?.doubleOrNull
-                    ?: d["activityTrainingLoad"]?.jsonPrimitive?.doubleOrNull
+                val stress = d["stressAvg"].intSafeOrNull ?: 0
+                val respSleep = d["respirasiTidur"].doubleSafeOrNull
+                    ?: d["avgSleepRespiration"].doubleSafeOrNull ?: 0.0
+                val steps = d["steps"].intSafeOrNull ?: 0
+                val dayTrimp = d["trimp"].doubleSafeOrNull
+                    ?: d["activityTrainingLoad"].doubleSafeOrNull
                     ?: trimpByDate[date]
                     ?: 0.0
 
@@ -1367,8 +1366,8 @@ class BiolabSyncRepository(
                 val readiness = when {
                     (isLastDay || date == serverReadinessDate) && serverReadinessScore != null && serverReadinessScore > 0 ->
                         serverReadinessScore
-                    d["readiness"]?.jsonPrimitive?.intOrNull != null ->
-                        d["readiness"]!!.jsonPrimitive.intOrNull!!
+                    d["readiness"].intSafeOrNull != null ->
+                        d["readiness"].intSafeOrNull!!
                     rawHrv != null -> {
                         val slpFactor = if (isOffWristSleep) 0 else ((sleepHours - 7.5) * 6.5).roundToInt()
                         (58 + ((hrv - 78.0) * 0.8).roundToInt() + slpFactor).coerceIn(22, 96)
@@ -1404,18 +1403,18 @@ class BiolabSyncRepository(
             val hrMalamObj = payload["hrMalam"] as? JsonObject
             val kerataanObj = payload["kerataanMinggu"] as? JsonObject
             val pelatihObj = payload["pelatihTidur"] as? JsonObject
-            val simMatArr = payload["simulatorKeputusan"]?.jsonObject?.get("data")?.jsonObject?.get("matriks") as? JsonArray
+            val simMatArr = payload["simulatorKeputusan"].objOrNull?.get("data").objOrNull?.get("matriks") as? JsonArray
 
             val parsedSimMatrix = simMatArr?.mapNotNull { el ->
                 val o = el as? JsonObject ?: return@mapNotNull null
                 SimulatorScenarioCell(
-                    loadKey = o["beban"]?.jsonPrimitive?.content ?: return@mapNotNull null,
-                    loadLabel = o["bebanLabel"]?.jsonPrimitive?.content ?: "",
-                    sleepHours = o["tidurMalamIniJam"]?.jsonPrimitive?.doubleOrNull ?: 7.5,
-                    tsbTomorrow = o["tsbBesok"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
-                    acwrTomorrow = o["acwrEwmaBesok"]?.jsonPrimitive?.doubleOrNull ?: 0.8,
-                    readinessCapTomorrow = o["batasKesiapanBesok"]?.jsonPrimitive?.intOrNull ?: 50,
-                    zoneTomorrow = o["zonaKesiapanBesok"]?.jsonPrimitive?.content ?: "Kuning"
+                    loadKey = o["beban"].strOrNull ?: return@mapNotNull null,
+                    loadLabel = o["bebanLabel"].strOrNull ?: "",
+                    sleepHours = o["tidurMalamIniJam"].doubleSafeOrNull ?: 7.5,
+                    tsbTomorrow = o["tsbBesok"].doubleSafeOrNull ?: 0.0,
+                    acwrTomorrow = o["acwrEwmaBesok"].doubleSafeOrNull ?: 0.8,
+                    readinessCapTomorrow = o["batasKesiapanBesok"].intSafeOrNull ?: 50,
+                    zoneTomorrow = o["zonaKesiapanBesok"].strOrNull ?: "Kuning"
                 )
             }.orEmpty()
 
@@ -1424,23 +1423,23 @@ class BiolabSyncRepository(
                 readinessZone = serverReadinessZone,
                 readinessReason = serverReadinessReason,
                 readinessDirection = serverReadinessDirection,
-                ctl = bebanObj?.get("ctl")?.jsonPrimitive?.doubleOrNull?.roundToInt(),
-                atl = bebanObj?.get("atl")?.jsonPrimitive?.doubleOrNull?.roundToInt(),
-                tsb = bebanObj?.get("tsb")?.jsonPrimitive?.doubleOrNull?.roundToInt(),
-                acwr = bebanObj?.get("acwr")?.jsonPrimitive?.doubleOrNull,
-                trimpToday = bebanObj?.get("trimpHariIni")?.jsonPrimitive?.doubleOrNull,
-                monotony = kerataanObj?.get("kerataan")?.jsonPrimitive?.doubleOrNull
-                    ?: kerataanObj?.get("nilai")?.jsonPrimitive?.doubleOrNull,
-                nadirHrBpm = pelatihObj?.get("hrNadir")?.jsonObject?.get("bpm")?.jsonPrimitive?.intOrNull
-                    ?: hrMalamObj?.get("malamTarget")?.jsonObject?.get("minimumBergulirBpm")?.jsonPrimitive?.intOrNull,
-                hrvCvPct = pitaObj?.get("cv7HariPersen")?.jsonPrimitive?.doubleOrNull
-                    ?: pitaObj?.get("cv7Hari")?.jsonPrimitive?.doubleOrNull,
-                lnRmssd = pitaObj?.get("lnRmssd7Hari")?.jsonPrimitive?.doubleOrNull
-                    ?: pitaObj?.get("lnRmssd")?.jsonPrimitive?.doubleOrNull,
-                sleepDebtHours = payload["fiturGelombang1"]?.jsonObject
-                    ?.get("f03HutangTidurPeluruhan")?.jsonObject
-                    ?.get("defisit7MalamTerukurJam")?.jsonPrimitive?.doubleOrNull
-                    ?: pelatihObj?.get("utang7Hari")?.jsonObject?.get("jam")?.jsonPrimitive?.doubleOrNull,
+                ctl = bebanObj?.get("ctl").doubleSafeOrNull?.roundToInt(),
+                atl = bebanObj?.get("atl").doubleSafeOrNull?.roundToInt(),
+                tsb = bebanObj?.get("tsb").doubleSafeOrNull?.roundToInt(),
+                acwr = bebanObj?.get("acwr").doubleSafeOrNull,
+                trimpToday = bebanObj?.get("trimpHariIni").doubleSafeOrNull,
+                monotony = kerataanObj?.get("kerataan").doubleSafeOrNull
+                    ?: kerataanObj?.get("nilai").doubleSafeOrNull,
+                nadirHrBpm = pelatihObj?.get("hrNadir").objOrNull?.get("bpm").intSafeOrNull
+                    ?: hrMalamObj?.get("malamTarget").objOrNull?.get("minimumBergulirBpm").intSafeOrNull,
+                hrvCvPct = pitaObj?.get("cv7HariPersen").doubleSafeOrNull
+                    ?: pitaObj?.get("cv7Hari").doubleSafeOrNull,
+                lnRmssd = pitaObj?.get("lnRmssd7Hari").doubleSafeOrNull
+                    ?: pitaObj?.get("lnRmssd").doubleSafeOrNull,
+                sleepDebtHours = payload["fiturGelombang1"].objOrNull
+                    ?.get("f03HutangTidurPeluruhan").objOrNull
+                    ?.get("defisit7MalamTerukurJam").doubleSafeOrNull
+                    ?: pelatihObj?.get("utang7Hari").objOrNull?.get("jam").doubleSafeOrNull,
                 simulatorMatrix = parsedSimMatrix
             )
 
@@ -1454,42 +1453,42 @@ class BiolabSyncRepository(
             val realRecords = computeRealAllTimeRecords(parsedDailyList, parsedSessions)
 
             val briefObj = payload["briefMalam"] as? JsonObject
-            val kartuSoreObj = payload["kartuHarian"]?.jsonObject?.get("sore") as? JsonObject
-            val briefTarget = kartuSoreObj?.get("targetTidurJam")?.jsonPrimitive?.content
-                ?: briefObj?.get("targetTidur")?.jsonObject?.get("jam")?.jsonPrimitive?.content
-                ?: pelatihObj?.get("jamTidurTarget")?.jsonPrimitive?.content.orEmpty()
-            val briefBaris = (briefObj?.get("baris") as? JsonArray)?.firstOrNull()?.jsonObject
-                ?.get("teks")?.jsonPrimitive?.content.orEmpty()
+            val kartuSoreObj = payload["kartuHarian"].objOrNull?.get("sore") as? JsonObject
+            val briefTarget = kartuSoreObj?.get("targetTidurJam").strOrNull
+                ?: briefObj?.get("targetTidur").objOrNull?.get("jam").strOrNull
+                ?: pelatihObj?.get("jamTidurTarget").strOrNull.orEmpty()
+            val briefBaris = (briefObj?.get("baris") as? JsonArray)?.firstOrNull().objOrNull
+                ?.get("teks").strOrNull.orEmpty()
 
             val rencanaObj = payload["rencanaAdaptif"] as? JsonObject
             val rencanaHari = (rencanaObj?.get("hari") as? JsonArray)?.take(5)?.mapNotNull { el ->
-                val o = el.jsonObject
-                val h = o["namaHari"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                val f = o["fokus"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                val o = (el.objOrNull ?: buildJsonObject {})
+                val h = o["namaHari"].strOrNull ?: return@mapNotNull null
+                val f = o["fokus"].strOrNull ?: return@mapNotNull null
                 "$h: $f"
             }.orEmpty()
             val rencanaText = if (rencanaHari.isNotEmpty()) rencanaHari.joinToString(" · ") else ""
 
-            val sriVal = payload["keteraturanSirkadian"]?.jsonObject?.get("sri14Hari")?.jsonPrimitive?.doubleOrNull
+            val sriVal = payload["keteraturanSirkadian"].objOrNull?.let { it["data"].objOrNull?.get("sri14Hari").doubleSafeOrNull ?: it["sri14Hari"].doubleSafeOrNull }
 
             val latestDay = dayObjsSorted.lastOrNull()
-            val updatedSteps = atAGlanceObj?.get("steps")?.jsonObject?.get("total")?.jsonPrimitive?.intOrNull
-                ?: latestDay?.get("steps")?.jsonPrimitive?.intOrNull ?: 0
-            val updatedGoal = atAGlanceObj?.get("steps")?.jsonObject?.get("goal")?.jsonPrimitive?.intOrNull
-                ?: latestDay?.get("stepGoal")?.jsonPrimitive?.intOrNull ?: 10000
-            val updatedCal = atAGlanceObj?.get("calories")?.jsonObject?.get("total")?.jsonPrimitive?.intOrNull
-                ?: latestDay?.get("caloriesTotal")?.jsonPrimitive?.intOrNull ?: 0
-            val updatedCalAct = atAGlanceObj?.get("calories")?.jsonObject?.get("active")?.jsonPrimitive?.intOrNull
-                ?: latestDay?.get("caloriesActive")?.jsonPrimitive?.intOrNull ?: 0
-            val updatedFloors = latestDay?.get("floorsAscended")?.jsonPrimitive?.intOrNull ?: 0
+            val updatedSteps = atAGlanceObj?.get("steps").objOrNull?.get("total").intSafeOrNull
+                ?: latestDay?.get("steps").intSafeOrNull ?: 0
+            val updatedGoal = atAGlanceObj?.get("steps").objOrNull?.get("goal").intSafeOrNull
+                ?: latestDay?.get("stepGoal").intSafeOrNull ?: 10000
+            val updatedCal = atAGlanceObj?.get("calories").objOrNull?.get("total").intSafeOrNull
+                ?: latestDay?.get("caloriesTotal").intSafeOrNull ?: 0
+            val updatedCalAct = atAGlanceObj?.get("calories").objOrNull?.get("active").intSafeOrNull
+                ?: latestDay?.get("caloriesActive").intSafeOrNull ?: 0
+            val updatedFloors = latestDay?.get("floorsAscended").intSafeOrNull ?: 0
 
-            val hrvBandArr = payload["baselines"]?.jsonObject
-                ?.get("metrik")?.jsonObject
-                ?.get("hrv")?.jsonObject
+            val hrvBandArr = payload["baselines"].objOrNull
+                ?.get("metrik").objOrNull
+                ?.get("hrv").objOrNull
                 ?.get("rentangNormal") as? JsonArray
             val bandStr = if (hrvBandArr != null && hrvBandArr.size >= 2) {
-                val b0 = hrvBandArr[0].jsonPrimitive.doubleOrNull
-                val b1 = hrvBandArr[1].jsonPrimitive.doubleOrNull
+                val b0 = hrvBandArr[0].doubleSafeOrNull
+                val b1 = hrvBandArr[1].doubleSafeOrNull
                 if (b0 != null && b1 != null) "${Fmt.dec0(b0)} – ${Fmt.dec0(b1)} ms" else ""
             } else ""
 
@@ -1513,10 +1512,10 @@ class BiolabSyncRepository(
                 )
             )
 
-            val metaDate = payload["meta"]?.jsonObject?.get("generatedForDate")?.jsonPrimitive?.content
-                ?: latestDay?.get("date")?.jsonPrimitive?.content
+            val metaDate = payload["meta"].objOrNull?.get("generatedForDate").strOrNull
+                ?: latestDay?.get("date").strOrNull
                 ?: "Terbaru"
-            val gateSyncId = payload["syncGate"]?.jsonObject?.get("syncId")?.jsonPrimitive?.intOrNull
+            val gateSyncId = payload["syncGate"].objOrNull?.get("syncId").intSafeOrNull
                 ?: fallbackSyncId
             val syncTimeWib = nowWibHHmm()
 
@@ -1557,23 +1556,23 @@ class BiolabSyncRepository(
 
     private fun parseHeartRateMatrix(block: JsonObject?): HeartRateHeatmapMatrix {
         if (block == null) return HeartRateHeatmapMatrix(isLiveFromServer = false)
-        val scaleArr = (block["ambangSkalaBpm"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.intOrNull }
+        val scaleArr = (block["ambangSkalaBpm"] as? JsonArray)?.mapNotNull { it.intSafeOrNull }
         val thresholds = if (scaleArr != null && scaleArr.size == 3) scaleArr else listOf(40, 75, 110)
 
         fun parseLens(lensObj: JsonObject?, fallbackLabel: String): HeartRateLensData? {
             if (lensObj == null) return null
-            val dari = lensObj["jendelaDari"]?.jsonPrimitive?.content
-            val sampai = lensObj["jendelaSampai"]?.jsonPrimitive?.content
+            val dari = lensObj["jendelaDari"].strOrNull
+            val sampai = lensObj["jendelaSampai"].strOrNull
             val winLbl = if (!dari.isNullOrBlank() && !sampai.isNullOrBlank()) "$dari s.d. $sampai" else fallbackLabel
 
             val ringkasan = lensObj["ringkasan"] as? JsonObject
-            val totalTitik = ringkasan?.get("totalTitik")?.jsonPrimitive?.intOrNull ?: 0
+            val totalTitik = ringkasan?.get("totalTitik").intSafeOrNull ?: 0
 
             fun formatSlot(slot: JsonObject?, prefix: String): String? {
                 if (slot == null) return null
-                val hari = slot["hari"]?.jsonPrimitive?.content ?: return null
-                val jam = slot["jam"]?.jsonPrimitive?.intOrNull ?: return null
-                val bpm = slot["medianBpm"]?.jsonPrimitive?.doubleOrNull?.roundToInt() ?: return null
+                val hari = slot["hari"].strOrNull ?: return null
+                val jam = slot["jam"].intSafeOrNull ?: return null
+                val bpm = slot["medianBpm"].doubleSafeOrNull?.roundToInt() ?: return null
                 return "$prefix: $hari pukul ${Fmt.twoDigits(jam)}.00 — nilai tengah $bpm bpm"
             }
 
@@ -1623,14 +1622,14 @@ class BiolabSyncRepository(
     private fun parseCloudLifeEvents(lifeObj: JsonObject?): List<JournalEventRecord> {
         if (lifeObj == null) return emptyList()
         val excludedSet = (lifeObj["tanggalDikecualikan"] as? JsonArray)
-            ?.mapNotNull { it.jsonPrimitive.content }?.toSet().orEmpty()
+            ?.mapNotNull { it.strOrNull }?.toSet().orEmpty()
         val evArr = lifeObj["events"] as? JsonArray ?: return emptyList()
         return evArr.mapIndexedNotNull { idx, el ->
             val o = el as? JsonObject ?: return@mapIndexedNotNull null
-            val dt = o["tanggal"]?.jsonPrimitive?.content ?: o["date"]?.jsonPrimitive?.content ?: return@mapIndexedNotNull null
-            val lbl = o["label"]?.jsonPrimitive?.content ?: o["tipe"]?.jsonPrimitive?.content ?: "Jurnal"
-            val note = o["catatan"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: lbl
-            val excl = (o["dikecualikan"]?.jsonPrimitive?.booleanOrNull == true) || (dt in excludedSet)
+            val dt = o["tanggal"].strOrNull ?: o["date"].strOrNull ?: return@mapIndexedNotNull null
+            val lbl = o["label"].strOrNull ?: o["tipe"].strOrNull ?: "Jurnal"
+            val note = o["catatan"].strOrNull?.takeIf { it.isNotBlank() } ?: lbl
+            val excl = (o["dikecualikan"].boolSafeOrNull == true) || (dt in excludedSet)
             JournalEventRecord(
                 id = (idx + 1).toLong(),
                 date = dt,
@@ -1650,17 +1649,17 @@ class BiolabSyncRepository(
         }
         return arr.mapIndexedNotNull { idx, el ->
             val o = el as? JsonObject ?: return@mapIndexedNotNull null
-            val dt = o["tanggal"]?.jsonPrimitive?.content ?: o["date"]?.jsonPrimitive?.content ?: return@mapIndexedNotNull null
-            val param = o["parameter"]?.jsonPrimitive?.content ?: return@mapIndexedNotNull null
-            val unit = o["satuan"]?.jsonPrimitive?.content.orEmpty()
-            val valRaw = o["nilaiTeks"]?.jsonPrimitive?.content
-                ?: o["nilaiAngka"]?.jsonPrimitive?.content
+            val dt = o["tanggal"].strOrNull ?: o["date"].strOrNull ?: return@mapIndexedNotNull null
+            val param = o["parameter"].strOrNull ?: return@mapIndexedNotNull null
+            val unit = o["satuan"].strOrNull.orEmpty()
+            val valRaw = o["nilaiTeks"].strOrNull
+                ?: o["nilaiAngka"].strOrNull
                 ?: return@mapIndexedNotNull null
             val valTxt = if (unit.isNotBlank() && !valRaw.contains(unit)) "$valRaw $unit" else valRaw
-            val ref = o["rujukanTeks"]?.jsonPrimitive?.content
-                ?: o["kategori"]?.jsonPrimitive?.content
+            val ref = o["rujukanTeks"].strOrNull
+                ?: o["kategori"].strOrNull
                 ?: "Rekam MCU"
-            val status = o["status"]?.jsonPrimitive?.content.orEmpty().lowercase()
+            val status = o["status"].strOrNull.orEmpty().lowercase()
             val tone = when (status) {
                 "tinggi" -> SemanticTone.ALERT
                 "perhatian", "rendah" -> SemanticTone.CONTEXT
@@ -1680,20 +1679,20 @@ class BiolabSyncRepository(
 
     private fun parseRealMonthlyAggregates(payload: JsonObject, dailyList: List<DailyBiometricRow>): List<MonthlyMedianRow> {
         val topArr = payload["monthlyAggregates"] as? JsonArray
-        val layerArr = payload["layers"]?.jsonObject?.get("monthlyAggregates") as? JsonArray
+        val layerArr = payload["layers"].objOrNull?.get("monthlyAggregates") as? JsonArray
         val sourceArr = if (!topArr.isNullOrEmpty()) topArr else layerArr
 
         if (!sourceArr.isNullOrEmpty()) {
             return sourceArr.mapNotNull { el ->
                 val o = el as? JsonObject ?: return@mapNotNull null
-                val month = o["month"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                val days = o["daysWithData"]?.jsonPrimitive?.intOrNull
-                    ?: o["daysValid"]?.jsonPrimitive?.intOrNull ?: 0
-                val hrv = o["hrvMedian"]?.jsonPrimitive?.doubleOrNull?.roundToInt() ?: 0
-                val rhr = o["rhrMedian"]?.jsonPrimitive?.doubleOrNull?.roundToInt() ?: 0
-                val slpSecOrHr = o["sleepMedian"]?.jsonPrimitive?.doubleOrNull ?: 0.0
+                val month = o["month"].strOrNull ?: return@mapNotNull null
+                val days = o["daysWithData"].intSafeOrNull
+                    ?: o["daysValid"].intSafeOrNull ?: 0
+                val hrv = o["hrvMedian"].doubleSafeOrNull?.roundToInt() ?: 0
+                val rhr = o["rhrMedian"].doubleSafeOrNull?.roundToInt() ?: 0
+                val slpSecOrHr = o["sleepMedian"].doubleSafeOrNull ?: 0.0
                 val slpHr = if (slpSecOrHr > 40.0) ((slpSecOrHr / 3600.0) * 10.0).roundToInt() / 10.0 else slpSecOrHr
-                val steps = o["stepsMedian"]?.jsonPrimitive?.doubleOrNull?.roundToInt() ?: 0
+                val steps = o["stepsMedian"].doubleSafeOrNull?.roundToInt() ?: 0
                 MonthlyMedianRow(
                     monthLabel = month,
                     daysRecorded = days,
@@ -1762,9 +1761,9 @@ class BiolabSyncRepository(
                 val item = el[idx]
                 val pct = when (item) {
                     is JsonPrimitive -> item.doubleOrNull?.roundToInt() ?: 0
-                    is JsonObject -> (item["pct"]?.jsonPrimitive?.doubleOrNull
-                        ?: item["percent"]?.jsonPrimitive?.doubleOrNull
-                        ?: item["persen"]?.jsonPrimitive?.doubleOrNull)?.roundToInt() ?: 0
+                    is JsonObject -> (item["pct"].doubleSafeOrNull
+                        ?: item["percent"].doubleSafeOrNull
+                        ?: item["persen"].doubleSafeOrNull)?.roundToInt() ?: 0
                     else -> 0
                 }
                 SportZoneSlice(labels[idx], pct.coerceAtLeast(0), tones[idx])
@@ -1775,8 +1774,8 @@ class BiolabSyncRepository(
                 val v = el[key]
                 val pct = when (v) {
                     is JsonPrimitive -> v.doubleOrNull?.roundToInt() ?: 0
-                    is JsonObject -> (v["pct"]?.jsonPrimitive?.doubleOrNull
-                        ?: v["percent"]?.jsonPrimitive?.doubleOrNull)?.roundToInt() ?: 0
+                    is JsonObject -> (v["pct"].doubleSafeOrNull
+                        ?: v["percent"].doubleSafeOrNull)?.roundToInt() ?: 0
                     else -> 0
                 }
                 SportZoneSlice(labels[idx], pct.coerceAtLeast(0), tones[idx])
@@ -1791,16 +1790,16 @@ class BiolabSyncRepository(
             val req = Request.Builder().url(url).get().build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext current
-                val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                val cur = root["current"]?.jsonObject ?: return@withContext current
-                val temp = cur["temperature_2m"]?.jsonPrimitive?.doubleOrNull ?: current.tempC
-                val rh = cur["relative_humidity_2m"]?.jsonPrimitive?.intOrNull ?: current.humidityPct
-                val feels = cur["apparent_temperature"]?.jsonPrimitive?.doubleOrNull ?: (temp + 3.2)
-                val wind = cur["wind_speed_10m"]?.jsonPrimitive?.doubleOrNull ?: current.windKmh
-                val precip = cur["precipitation"]?.jsonPrimitive?.doubleOrNull ?: 0.0
-                val uv = cur["uv_index"]?.jsonPrimitive?.doubleOrNull ?: 0.5
-                val code = cur["weather_code"]?.jsonPrimitive?.intOrNull ?: 2
-                val isDay = (cur["is_day"]?.jsonPrimitive?.intOrNull ?: 1) == 1
+                val root = (json.parseToJsonElement(resp.body?.string().orEmpty()).objOrNull ?: buildJsonObject {})
+                val cur = root["current"].objOrNull ?: return@withContext current
+                val temp = cur["temperature_2m"].doubleSafeOrNull ?: current.tempC
+                val rh = cur["relative_humidity_2m"].intSafeOrNull ?: current.humidityPct
+                val feels = cur["apparent_temperature"].doubleSafeOrNull ?: (temp + 3.2)
+                val wind = cur["wind_speed_10m"].doubleSafeOrNull ?: current.windKmh
+                val precip = cur["precipitation"].doubleSafeOrNull ?: 0.0
+                val uv = cur["uv_index"].doubleSafeOrNull ?: 0.5
+                val code = cur["weather_code"].intSafeOrNull ?: 2
+                val isDay = (cur["is_day"].intSafeOrNull ?: 1) == 1
 
                 val isRaining = precip >= 0.15 || code in 51..99
                 val condition = when {
@@ -1948,19 +1947,19 @@ class BiolabSyncRepository(
 
             if (nexusOk && vaultRaw.isNotEmpty() && !vaultRaw.startsWith("HTTP_")) {
                 runCatching {
-                    val root = json.parseToJsonElement(vaultRaw).jsonObject
+                    val root = (json.parseToJsonElement(vaultRaw).objOrNull ?: buildJsonObject {})
                     val provArr = root["providers"] as? JsonArray
                     if (!provArr.isNullOrEmpty()) {
                         parsedProviders = provArr.map { el ->
-                            val o = el.jsonObject
+                            val o = (el.objOrNull ?: buildJsonObject {})
                             ProviderTokenQuota(
-                                provider = o["provider"]?.jsonPrimitive?.content ?: "unknown",
-                                tier = o["detected_tier"]?.jsonPrimitive?.content ?: "PRO_SCALE",
-                                tpmLimit = o["tpm_limit"]?.jsonPrimitive?.intOrNull ?: 0,
-                                remainingTokens = o["remaining_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-                                hasEncryptedKey = o["has_encrypted_key"]?.jsonPrimitive?.booleanOrNull ?: false,
-                                active = o["active"]?.jsonPrimitive?.booleanOrNull ?: true,
-                                cooldownUntil = o["cooldown_until"]?.jsonPrimitive?.content?.takeIf { it != "null" }
+                                provider = o["provider"].strOrNull ?: "unknown",
+                                tier = o["detected_tier"].strOrNull ?: "PRO_SCALE",
+                                tpmLimit = o["tpm_limit"].intSafeOrNull ?: 0,
+                                remainingTokens = o["remaining_tokens"].intSafeOrNull ?: 0,
+                                hasEncryptedKey = o["has_encrypted_key"].boolSafeOrNull ?: false,
+                                active = o["active"].boolSafeOrNull ?: true,
+                                cooldownUntil = o["cooldown_until"].strOrNull?.takeIf { it != "null" }
                             )
                         }
                     }
@@ -1968,17 +1967,17 @@ class BiolabSyncRepository(
                     val modArr = root["models"] as? JsonArray
                     if (!modArr.isNullOrEmpty()) {
                         parsedModels = modArr.map { el ->
-                            val o = el.jsonObject
+                            val o = (el.objOrNull ?: buildJsonObject {})
                             FrontierModelTelemetry(
-                                modelId = o["model_id"]?.jsonPrimitive?.content ?: "claude-haiku-5-5",
-                                provider = o["provider"]?.jsonPrimitive?.content ?: "gemini",
-                                tier = o["min_tier"]?.jsonPrimitive?.content ?: "PRO_SCALE",
-                                personalElo = o["personal_elo"]?.jsonPrimitive?.intOrNull ?: 1500,
-                                reasoningScore = o["global_reasoning_score"]?.jsonPrimitive?.intOrNull ?: 90,
-                                speedScore = o["global_speed_score"]?.jsonPrimitive?.intOrNull ?: 90,
-                                sEff = ((o["s_eff"]?.jsonPrimitive?.doubleOrNull ?: 82.0) * 10.0).roundToInt() / 10.0,
-                                isActive = o["is_active"]?.jsonPrimitive?.booleanOrNull ?: true,
-                                hasEncryptedKey = o["provider_has_key"]?.jsonPrimitive?.booleanOrNull ?: false
+                                modelId = o["model_id"].strOrNull ?: "claude-haiku-5-5",
+                                provider = o["provider"].strOrNull ?: "gemini",
+                                tier = o["min_tier"].strOrNull ?: "PRO_SCALE",
+                                personalElo = o["personal_elo"].intSafeOrNull ?: 1500,
+                                reasoningScore = o["global_reasoning_score"].intSafeOrNull ?: 90,
+                                speedScore = o["global_speed_score"].intSafeOrNull ?: 90,
+                                sEff = ((o["s_eff"].doubleSafeOrNull ?: 82.0) * 10.0).roundToInt() / 10.0,
+                                isActive = o["is_active"].boolSafeOrNull ?: true,
+                                hasEncryptedKey = o["provider_has_key"].boolSafeOrNull ?: false
                             )
                         }
                     }
@@ -1986,17 +1985,17 @@ class BiolabSyncRepository(
                     val ledArr = root["system_audit_ledger"] as? JsonArray
                     if (!ledArr.isNullOrEmpty()) {
                         val remoteEntries = ledArr.take(10).mapIndexed { idx, el ->
-                            val o = el.jsonObject
-                            val summary = o["summary"]?.jsonPrimitive?.content ?: "Audit event"
-                            val lead = o["lead_model"]?.jsonPrimitive?.content?.takeIf { it != "null" && it.isNotBlank() } ?: "system"
-                            val critic = o["critic_model"]?.jsonPrimitive?.content?.takeIf { it != "null" && it.isNotBlank() } ?: "—"
-                            val lat = o["latency_ms"]?.jsonPrimitive?.longOrNull ?: 0L
-                            val createdIso = o["created_at"]?.jsonPrimitive?.content.orEmpty()
+                            val o = (el.objOrNull ?: buildJsonObject {})
+                            val summary = o["summary"].strOrNull ?: "Audit event"
+                            val lead = o["lead_model"].strOrNull?.takeIf { it != "null" && it.isNotBlank() } ?: "system"
+                            val critic = o["critic_model"].strOrNull?.takeIf { it != "null" && it.isNotBlank() } ?: "—"
+                            val lat = o["latency_ms"].longSafeOrNull ?: 0L
+                            val createdIso = o["created_at"].strOrNull.orEmpty()
                             val shortTime = convertUtcIsoToWibShort(createdIso)
                             TurnTokenLedgerEntry(
-                                id = o["id"]?.jsonPrimitive?.content ?: "rem_$idx",
+                                id = o["id"].strOrNull ?: "rem_$idx",
                                 timestampWib = shortTime,
-                                traceId = o["trace_id"]?.jsonPrimitive?.content ?: "trace_$idx",
+                                traceId = o["trace_id"].strOrNull ?: "trace_$idx",
                                 leadModel = lead,
                                 criticModel = critic,
                                 promptTokens = 0,
@@ -2004,8 +2003,8 @@ class BiolabSyncRepository(
                                 totalTokens = 0,
                                 tokensPerSec = 0.0,
                                 latencyMs = lat,
-                                status = o["event_status"]?.jsonPrimitive?.content ?: "OK",
-                                verified = o["resolved"]?.jsonPrimitive?.booleanOrNull ?: true,
+                                status = o["event_status"].strOrNull ?: "OK",
+                                verified = o["resolved"].boolSafeOrNull ?: true,
                                 summary = summary
                             )
                         }
@@ -2018,9 +2017,9 @@ class BiolabSyncRepository(
                     val kvObj = root["biolab_kv_state"] as? JsonObject
                     if (kvObj != null) {
                         kvSynced = true
-                        kvDate = kvObj["metric_date"]?.jsonPrimitive?.content ?: kvDate
+                        kvDate = kvObj["metric_date"].strOrNull ?: kvDate
                     }
-                    dnaVer = root["core_dna"]?.jsonObject?.get("version")?.jsonPrimitive?.intOrNull ?: dnaVer
+                    dnaVer = root["core_dna"].objOrNull?.get("version").intSafeOrNull ?: dnaVer
                     habitsCnt = (root["habits"] as? JsonArray)?.size ?: habitsCnt
                     entitiesCnt = (root["vault_items"] as? JsonArray)?.size
                         ?: (root["entities"] as? JsonArray)?.size ?: entitiesCnt
@@ -2032,17 +2031,17 @@ class BiolabSyncRepository(
             var manifestBytes = current.cloudflare.r2ManifestBytes
             if (biolabOk && biolabHealthRaw.isNotEmpty()) {
                 runCatching {
-                    val h = json.parseToJsonElement(biolabHealthRaw).jsonObject
-                    manifestPresent = h["manifest_present"]?.jsonPrimitive?.booleanOrNull ?: false
-                    manifestBytes = h["manifest_bytes"]?.jsonPrimitive?.longOrNull ?: manifestBytes
+                    val h = (json.parseToJsonElement(biolabHealthRaw).objOrNull ?: buildJsonObject {})
+                    manifestPresent = h["manifest_present"].boolSafeOrNull ?: false
+                    manifestBytes = h["manifest_bytes"].longSafeOrNull ?: manifestBytes
                 }
             }
 
             var cronDispatchReady = current.cloudflare.cronDispatchReady
             if (cronOk && cronHealthRaw.isNotEmpty()) {
                 runCatching {
-                    val c = json.parseToJsonElement(cronHealthRaw).jsonObject
-                    cronDispatchReady = c["biolab_dispatch_ready"]?.jsonPrimitive?.booleanOrNull ?: false
+                    val c = (json.parseToJsonElement(cronHealthRaw).objOrNull ?: buildJsonObject {})
+                    cronDispatchReady = c["biolab_dispatch_ready"].boolSafeOrNull ?: false
                 }
             }
 

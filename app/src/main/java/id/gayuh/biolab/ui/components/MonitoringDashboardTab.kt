@@ -74,7 +74,7 @@ fun MonitoringDashboardTab(
             Spacer(Modifier.height(8.dp))
             if (snapshot.diagnosticIssues.isEmpty()) {
                 Text(
-                    text = "Seluruh endpoint BioLab (/actions), Sovereign Global Vector Memory v1.5.0 (${snapshot.supabase.habitsCount} kanon, ${snapshot.supabase.entitiesCount} vektor 1024-d), Open-Meteo Live, dan Cron Worker aktif normal.",
+                    text = "Seluruh endpoint BioLab (/actions), Sovereign Global Vector Memory v1.8.2 (${snapshot.supabase.habitsCount} kanon, ${snapshot.supabase.entitiesCount} vektor 1024-d), Open-Meteo Live, dan Cron Worker aktif normal.",
                     color = p.textSecondary,
                     fontSize = 12.sp,
                     lineHeight = 17.5.sp
@@ -103,7 +103,7 @@ fun MonitoringDashboardTab(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Telemetri AI v1.5.0 & Infrastruktur",
+                        text = "Telemetri AI v1.8.2 & Infrastruktur",
                         color = p.textPrimary,
                         fontSize = 16.5.sp,
                         fontWeight = FontWeight.SemiBold
@@ -148,14 +148,14 @@ fun MonitoringDashboardTab(
             }
         }
 
-        // 3. ACTIVE AI SPECIALIST ROSTER (v1.5.0)
+        // 3. ACTIVE AI SPECIALIST ROSTER (v1.8.2)
         GlassCard(padding = PaddingValues(18.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Spesialis AI & Smart Router v1.5.0", color = p.textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("Spesialis AI & Smart Router v1.8.2", color = p.textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
                 UiPill(
                     text = if (unhingedFreeMode) "Mode Bebas" else "Fokus Data",
                     tone = if (unhingedFreeMode) SemanticTone.RECOVERY else SemanticTone.SPORT
@@ -168,7 +168,7 @@ fun MonitoringDashboardTab(
                 role = "Model Pilihan Utama",
                 friendlyName = AiTextCleaner.friendlyModelName(preferredModelId),
                 rawId = preferredModelId,
-                desc = "Terhubung ke Sovereign Global Vector Memory v1.5.0"
+                desc = "Terhubung ke Sovereign Global Vector Memory v1.8.2"
             )
             Spacer(Modifier.height(8.dp))
             CleanModelRow(
@@ -199,7 +199,7 @@ fun MonitoringDashboardTab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (hasRetiredOrLockedModel) "Terdeteksi model legacy aktif di Supabase" else "Katalog Model Supabase v1.5.0",
+                    text = if (hasRetiredOrLockedModel) "Terdeteksi model legacy aktif di Supabase" else "Katalog Model Supabase v1.8.2",
                     color = if (hasRetiredOrLockedModel) p.amberContext else p.textMuted,
                     fontSize = 11.3.sp,
                     modifier = Modifier.weight(1f)
@@ -373,7 +373,7 @@ fun MonitoringDashboardTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Log Putaran AI v1.5.0 (WIB)", color = p.textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("Log Putaran AI v1.8.2 (WIB)", color = p.textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
                 if (snapshot.turnLedger.isNotEmpty()) {
                     UiPill(text = "Bersihkan", onClick = onClearLocalLogs)
                 }

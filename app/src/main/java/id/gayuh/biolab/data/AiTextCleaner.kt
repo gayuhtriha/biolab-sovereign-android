@@ -145,8 +145,51 @@ object AiTextCleaner {
             cleaned = cleaned.substring(0, leakIdx).trim()
         }
 
-        cleaned = cleaned.replace(stiffIntroRegex, "").trim()
+        cleaned = humanizeDisplayIndonesian(cleaned.replace(stiffIntroRegex, "").trim())
         return cleaned to detectedEvent
+    }
+
+    fun humanizeDisplayIndonesian(text: String): String {
+        if (text.isBlank()) return ""
+        if (text.contains("```")) return text
+        return text
+            .replace(Regex("\\[\\[([^\\]|#\\n]+)(?:\\|([^\\]\\n]+))?]]")) { mr ->
+                val alias = mr.groupValues.getOrNull(2)?.trim().orEmpty()
+                if (alias.isNotEmpty()) alias else mr.groupValues[1].trim()
+            }
+            .replace(Regex("(?i)^(?:Tentu(?: saja)?!?\\s*|Baik,?\\s*|Pertanyaan (?:yang )?(?:bagus|menarik)[!.]?\\s*)?(?:Mari kita (?:bedah|bahas|analisis)[^.\\n]*\\.\\s*|Penting untuk dicatat bahwa\\s+|Perlu diketahui bahwa\\s+)"), "")
+            .replace(Regex("(?i)\\bkeseimbangan\\s+segar-lelah(?:mu)?\\b"), "kondisi pemulihan (TSB)")
+            .replace(Regex("(?i)\\bpilihan\\s+yang\\s+didukung\\s+bukti\\b"), "langkah yang paling masuk akal")
+            .replace(Regex("(?i)Ini\\s+bukan\\s+tentang\\s+kamu;\\s*ini\\s+efek\\s+malam\\s+yang\\s+buruk\\s+pada\\s+hampir\\s+semua\\s+orang\\.?"), "")
+            .replace(Regex("(?i)\\bjendela\\s+(?:fokus\\s+)?emas\\b"), "waktu pagi")
+            .replace(Regex("(?i)\\bketajaman\\s+korteks(?:\\s+pagi)?\\b"), "fokus pagi")
+            .replace(Regex("(?i)\\bPenting\\s+untuk\\s+dicatat\\s+bahwa\\s+"), "")
+            .replace(Regex("(?i)\\bHal\\s+ini\\s+menunjukkan\\s+bahwa\\s+"), "Artinya, ")
+            .replace(Regex("\\bAnda\\b"), "kamu")
+            .replace(Regex("(?i)\\bsaya\\s+(catat|simpan|rangkum|cek|bantu|sarankan)\\b"), "aku $1")
+            .replace(" -> ", " → ")
+            .replace(" -- ", " — ")
+            .replace(Regex("[ \\t]{2,}"), " ")
+            .trim()
+    }
+
+    fun tidyUiCardText(raw: String): String {
+        if (raw.isBlank()) return ""
+        return humanizeDisplayIndonesian(raw)
+            .replace(Regex("(?i)^(?:\\[PINNED]\\s*|\\[topik:[^\\]]+]\\s*|\\[v\\d+]\\s*)+"), "")
+            .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
+            .replace("**", "")
+            .replace("__", "")
+            .replace("`", "")
+            .replace(Regex("[ \\t]{2,}"), " ")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+    }
+
+    private fun fmtClockSpoken(hStr: String, mStr: String): String {
+        val h = hStr.toIntOrNull() ?: return "$hStr:$mStr"
+        val m = mStr.toIntOrNull() ?: return "$hStr:$mStr"
+        return if (m == 0) "jam $h" else "jam $h lewat $m"
     }
 
     fun toNaturalSpokenIndonesian(raw: String): String {
@@ -156,15 +199,32 @@ object AiTextCleaner {
     }
 
     private fun cleanMarkdownForSpeech(text: String): String {
-        val t = text.trim()
+        val t = humanizeDisplayIndonesian(text.trim())
         if (t.startsWith("{") || t.startsWith("}") || t.count { it == '{' || it == '}' } >= 2) return ""
-        return t
+        var s = t
             .replace(headingRegex, "")
             .replace(boldRegex, "$1")
             .replace(singleStarRegex, "$1")
             .replace(backtickRegex, "$1")
             .replace(Regex("""(?m)^\s*[-•]\s+"""), "")
-            .replace(Regex("""\b(\d+)\s*ms\b"""), "$1 milidetik")
+        s = Regex("""\b(\d{1,2})[:.](\d{2})\s*(?:→|->|–|—|-|s/d|sampai)\s*(\d{1,2})[:.](\d{2})(?:\s*WIB)?\b""", RegexOption.IGNORE_CASE)
+            .replace(s) { mr -> "${fmtClockSpoken(mr.groupValues[1], mr.groupValues[2])} sampai ${fmtClockSpoken(mr.groupValues[3], mr.groupValues[4])} WIB" }
+        s = Regex("""\b(\d{1,2})[:.](\d{2})\s*WIB\b""", RegexOption.IGNORE_CASE)
+            .replace(s) { mr -> "${fmtClockSpoken(mr.groupValues[1], mr.groupValues[2])} WIB" }
+        return s
+            .replace(Regex("""\b(\d{1,3})\s*/\s*100\b"""), "$1 dari 100")
+            .replace(Regex("""±\s*(\d+)"""), "kurang lebih $1")
+            .replace(Regex("""(\d+)\s*%"""), "$1 persen")
+            .replace(Regex("""\b(\d+),(\d+)\b"""), "$1 koma $2")
+            .replace(Regex("""(?i)\bSpO2\b"""), "saturasi oksigen")
+            .replace(Regex("""(?i)\bVO2\s*Max\b"""), "V O 2 maks")
+            .replace(Regex("""(?i)\b(\d+(?:\s+koma\s+\d+)?)\s*mnt\b"""), "$1 menit")
+            .replace(Regex("""(?i)\b(\d+(?:\s+koma\s+\d+)?)\s*dtk\b"""), "$1 detik")
+            .replace(Regex("""(?i)\b(\d+(?:\s+koma\s+\d+)?)\s*ms\b"""), "$1 milidetik")
+            .replace(Regex("""(?i)\b(\d+(?:\s+koma\s+\d+)?)\s*bpm\b"""), "$1 detak per menit")
+            .replace(Regex("""(?i)\bkm/j\b"""), "kilometer per jam")
+            .replace(Regex("""(?i)\bs/d\b"""), "sampai")
+            .replace(Regex("""(?i)\bdll\.?\b"""), "dan lain-lain")
             .replace(Regex("""\s+"""), " ")
             .trim()
     }
