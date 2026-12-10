@@ -25,8 +25,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.(json.arrOrNull ?: kotlinx.serialization.json.JsonArray(emptyList()))
-import kotlinx.serialization.(json.objOrNull ?: buildJsonObject {})
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
