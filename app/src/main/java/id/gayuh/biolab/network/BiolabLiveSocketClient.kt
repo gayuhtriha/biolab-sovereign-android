@@ -547,6 +547,12 @@ class BiolabLiveSocketClient(
                         })
                     }.toString()
 
+                    // C3 Privacy Guard: refuse sending health/biometric prompts directly to Gemini free tier.
+                    // Route health analysis through tricore-nexus server-side provider-gate.ts instead.
+                    val allowPaidDirectGemini = false
+                    if (!allowPaidDirectGemini) {
+                        return@runCatching false
+                    }
                     val req = Request.Builder()
                         .url("https://generativelanguage.googleapis.com/v1beta/models/$safeGeminiModel:generateContent")
                         .header("x-goog-api-key", apiKey)
