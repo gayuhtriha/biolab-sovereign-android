@@ -24,8 +24,9 @@ class HardwareKeystoreVault(context: Context) {
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
         )
-    } catch (_: Exception) {
-        context.getSharedPreferences("biolab_sovereign_fallback", Context.MODE_PRIVATE)
+    } catch (e: Exception) {
+        // B9 Fail-Closed: refuse plaintext SharedPreferences fallback for credentials
+        throw SecurityException("EncryptedSharedPreferences unavailable; refusing insecure plaintext storage", e)
     }
 
     var nexusBaseUrl: String
