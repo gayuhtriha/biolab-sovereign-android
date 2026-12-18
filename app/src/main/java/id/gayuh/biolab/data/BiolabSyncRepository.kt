@@ -77,16 +77,32 @@ class BiolabSyncRepository(
         .build()
 
     private fun attachAuthHeaders(builder: Request.Builder, rawBody: String = ""): Request.Builder {
-        val token = vault.biolabSyncToken
-        if (token.isNotEmpty()) {
-            builder.header("X-Biolab-Token", token)
-        }
+        val snapshot = builder.build()
+        val url = snapshot.url
+        val path = url.encodedPath
+        val query = url.encodedQuery
+        val pathWithQuery = if (query.isNullOrEmpty()) path else "$path?$query"
+        val isBiolabScopedRoute =
+            path.endsWith("/v1/biolab-sync") ||
+            path.endsWith("/v1/biolab-chat") ||
+            path.endsWith("/actions")
+
         val hmacSecret = vault.deviceHmacSecret
         if (hmacSecret.isNotEmpty()) {
             val ts = System.currentTimeMillis()
-            val sig = vault.signHmacSha256(ts, rawBody)
+            val nonce = vault.newNonce()
+            val bodyForSign = if (snapshot.method == "GET" || snapshot.method == "HEAD" || snapshot.method == "PUT") "" else rawBody
+            val sig = vault.signHmacV2(snapshot.method, pathWithQuery, ts, nonce, bodyForSign)
             builder.header("X-Nexus-Timestamp", ts.toString())
+            builder.header("X-Nexus-Nonce", nonce)
             builder.header("X-Nexus-Signature", sig)
+            return builder
+        }
+
+        // B1 CONTRACT: X-Biolab-Token is scoped strictly to /v1/biolab-sync, /v1/biolab-chat, and /actions
+        val token = vault.biolabSyncToken
+        if (token.isNotEmpty() && isBiolabScopedRoute) {
+            builder.header("X-Biolab-Token", token)
         }
         return builder
     }

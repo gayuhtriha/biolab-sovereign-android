@@ -144,16 +144,27 @@ class BiolabLiveSocketClient(
             _connectionState.value == WssConnectionState.READY
         ) return
 
-        val wsUrl = vault.buildWebSocketUrl()
-        if (wsUrl.isBlank()) return
-
-        _connectionState.value = WssConnectionState.CONNECTING
-        val reqBuilder = Request.Builder().url(wsUrl)
-        if (vault.biolabSyncToken.isNotEmpty()) {
-            reqBuilder.header("X-Biolab-Token", vault.biolabSyncToken)
+        if (vault.deviceHmacSecret.isEmpty()) {
+            // B2 CONTRACT: Fail-closed — WebSocket requires a single-use ticket issued via HMAC v2 POST /v1/ws-ticket
+            _connectionState.value = WssConnectionState.DISCONNECTED
+            return
         }
 
-        webSocket = httpClient.newWebSocket(reqBuilder.build(), object : WebSocketListener() {
+        _connectionState.value = WssConnectionState.CONNECTING
+        scope.launch(Dispatchers.IO) {
+            val ticket = fetchWsTicket()
+            if (ticket.isNullOrBlank()) {
+                _connectionState.value = WssConnectionState.DISCONNECTED
+                return@launch
+            }
+            val wsUrl = vault.buildWebSocketUrl(ticket)
+            if (wsUrl.isBlank()) {
+                _connectionState.value = WssConnectionState.DISCONNECTED
+                return@launch
+            }
+            val reqBuilder = Request.Builder().url(wsUrl)
+
+            webSocket = httpClient.newWebSocket(reqBuilder.build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 reconnectAttempts = 0
                 _connectionState.value = WssConnectionState.READY
@@ -176,7 +187,30 @@ class BiolabLiveSocketClient(
                 _connectionState.value = WssConnectionState.DISCONNECTED
                 stopHeartbeat()
             }
-        })
+            })
+        }
+    }
+
+    private fun fetchWsTicket(): String? {
+        if (vault.deviceHmacSecret.isEmpty()) return null
+        val rawBody = "{}"
+        val ts = System.currentTimeMillis()
+        val nonce = vault.newNonce()
+        val sig = vault.signHmacV2("POST", "/v1/ws-ticket", ts, nonce, rawBody)
+        val req = Request.Builder()
+            .url("${vault.nexusBaseUrl}/v1/ws-ticket")
+            .post(rawBody.toRequestBody(jsonMedia))
+            .header("X-Nexus-Timestamp", ts.toString())
+            .header("X-Nexus-Nonce", nonce)
+            .header("X-Nexus-Signature", sig)
+            .build()
+        return runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val root = json.parseToJsonElement(resp.body?.string().orEmpty()).objOrNull ?: return@use null
+                root["ticket"].strOrNull?.takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
     }
 
     fun disconnect() {
@@ -804,7 +838,7 @@ class BiolabLiveSocketClient(
         val forceCouncil = preferredModel == "council"
 
         // ROUTE 1: Tri-Core Nexus v1.5 `/v1/nexus-stream` (Used explicitly for Sidang 3-Cortex `council`)
-        if (forceCouncil && (vault.deviceHmacSecret.isNotEmpty() || vault.biolabSyncToken.isNotEmpty())) {
+        if (forceCouncil && vault.deviceHmacSecret.isNotEmpty()) {
             listener.onTurnAck(turnId, "nexus_council", "claude-sonnet-5-5", "Sidang 3-Cortex v1.5", 45L)
             val streamWorked = runCatching {
                 val streamBody = buildJsonObject {
@@ -817,11 +851,12 @@ class BiolabLiveSocketClient(
                 val reqB = Request.Builder()
                     .url("${vault.nexusBaseUrl}/v1/nexus-stream")
                     .post(streamBody.toRequestBody(jsonMedia))
-                if (vault.biolabSyncToken.isNotEmpty()) reqB.header("X-Biolab-Token", vault.biolabSyncToken)
                 if (vault.deviceHmacSecret.isNotEmpty()) {
                     val ts = System.currentTimeMillis()
+                    val nonce = vault.newNonce()
                     reqB.header("X-Nexus-Timestamp", ts.toString())
-                    reqB.header("X-Nexus-Signature", vault.signHmacSha256(ts, streamBody))
+                    reqB.header("X-Nexus-Nonce", nonce)
+                    reqB.header("X-Nexus-Signature", vault.signHmacV2("POST", "/v1/nexus-stream", ts, nonce, streamBody))
                 }
 
                 httpClient.newCall(reqB.build()).execute().use { resp ->
@@ -886,11 +921,14 @@ class BiolabLiveSocketClient(
         val reqBuilder = Request.Builder()
             .url("${vault.nexusBaseUrl}/v1/biolab-chat")
             .post(chatBody.toRequestBody(jsonMedia))
-        if (vault.biolabSyncToken.isNotEmpty()) reqBuilder.header("X-Biolab-Token", vault.biolabSyncToken)
         if (vault.deviceHmacSecret.isNotEmpty()) {
             val ts = System.currentTimeMillis()
+            val nonce = vault.newNonce()
             reqBuilder.header("X-Nexus-Timestamp", ts.toString())
-            reqBuilder.header("X-Nexus-Signature", vault.signHmacSha256(ts, chatBody))
+            reqBuilder.header("X-Nexus-Nonce", nonce)
+            reqBuilder.header("X-Nexus-Signature", vault.signHmacV2("POST", "/v1/biolab-chat", ts, nonce, chatBody))
+        } else if (vault.biolabSyncToken.isNotEmpty()) {
+            reqBuilder.header("X-Biolab-Token", vault.biolabSyncToken)
         }
 
         val nexusChatWorked = runCatching {

@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import java.security.MessageDigest
+import java.util.UUID
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -182,33 +184,47 @@ class HardwareKeystoreVault(context: Context) {
         return biolabSyncToken.isNotEmpty() || deviceHmacSecret.isNotEmpty()
     }
 
-    fun signHmacSha256(timestampMs: Long, rawBody: String = ""): String {
-        val secret = deviceHmacSecret
-        if (secret.isEmpty()) return ""
-        val mac = Mac.getInstance("HmacSHA256")
-        val keySpec = SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256")
-        mac.init(keySpec)
-        val payload = "$timestampMs.$rawBody".toByteArray(Charsets.UTF_8)
-        return mac.doFinal(payload).joinToString("") { byte ->
-            val v = byte.toInt() and 0xFF
-            v.toString(16).padStart(2, '0')
-        }
+    fun newNonce(): String = UUID.randomUUID().toString()
+
+    fun sha256Hex(raw: String): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        return md.digest(raw.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
 
-    fun buildWebSocketUrl(): String {
+    /**
+     * WO-2.1 / B1 CONTRACT: HMAC v2 signer matching tricore-nexus/tests/fixtures/hmac_v2_vectors.json.
+     * Canonical: "v2\nMETHOD\npathWithQuery\ntimestamp\nnonce\nsha256(rawBody)"
+     */
+    fun signHmacV2(
+        method: String,
+        pathWithQuery: String,
+        timestampMs: Long,
+        nonce: String,
+        rawBody: String = ""
+    ): String {
+        val secret = deviceHmacSecret
+        if (secret.isEmpty()) return ""
+        val bodyHash = sha256Hex(rawBody)
+        val normalizedPath = pathWithQuery.trim().ifEmpty { "/" }
+        val canonical = "v2\n${method.trim().uppercase()}\n$normalizedPath\n$timestampMs\n${nonce.trim()}\n$bodyHash"
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        return mac.doFinal(canonical.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    /**
+     * B2 CONTRACT: WebSocket connects strictly with a single-use ticket issued by POST /v1/ws-ticket.
+     * Never appends query-string HMAC or raw tokens.
+     */
+    fun buildWebSocketUrl(ticket: String): String {
+        val cleanTicket = ticket.trim()
+        if (cleanTicket.isEmpty()) return ""
         val wsBase = nexusBaseUrl
             .replaceFirst("^https://".toRegex(), "wss://")
             .replaceFirst("^http://".toRegex(), "ws://")
-        return when {
-            deviceHmacSecret.isNotEmpty() -> {
-                val ts = System.currentTimeMillis()
-                val sig = signHmacSha256(ts, "")
-                "$wsBase/v1/biolab-live?ts=$ts&sig=$sig"
-            }
-            biolabSyncToken.isNotEmpty() ->
-                "$wsBase/v1/biolab-live?token=${java.net.URLEncoder.encode(biolabSyncToken, "UTF-8")}"
-            else -> ""
-        }
+        return "$wsBase/v1/biolab-live?ticket=${java.net.URLEncoder.encode(cleanTicket, "UTF-8")}"
     }
 
     companion object {
