@@ -12,6 +12,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -70,10 +71,11 @@ object AndroidPassiveSensors {
         return try {
             val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
                 ?: return null
-            val cal = Calendar.getInstance()
+            val wibTz = TimeZone.getTimeZone("Asia/Jakarta")
+            val cal = Calendar.getInstance(wibTz)
             val nowMs = cal.timeInMillis
 
-            val endWindow = Calendar.getInstance().apply {
+            val endWindow = Calendar.getInstance(wibTz).apply {
                 set(Calendar.HOUR_OF_DAY, 3)
                 set(Calendar.MINUTE, 30)
                 set(Calendar.SECOND, 0)
@@ -96,13 +98,19 @@ object AndroidPassiveSensors {
             }
 
             if (lastInteractiveOffTs > 0L) {
-                SimpleDateFormat("HH:mm", Locale.US).format(Date(lastInteractiveOffTs))
+                formatTimeWib(lastInteractiveOffTs)
             } else {
                 null
             }
         } catch (_: Exception) {
             null
         }
+    }
+
+    internal fun formatTimeWib(timestampMs: Long): String {
+        val sdf = SimpleDateFormat("HH:mm", Locale.US)
+        sdf.timeZone = TimeZone.getTimeZone("Asia/Jakarta")
+        return sdf.format(Date(timestampMs))
     }
 
     fun computeHeatHrCorrectionBpm(tempCelsius: Double, relativeHumidityPct: Int): Int {

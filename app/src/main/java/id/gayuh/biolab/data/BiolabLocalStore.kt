@@ -255,8 +255,57 @@ class BiolabLocalStore(context: Context) :
         db.insert("lab_markers", null, cv)
     }
 
+    private fun getDailyRowInternal(db: SQLiteDatabase, date: String): DailyBiometricRow? {
+        return db.rawQuery(
+            "SELECT date, readiness, hrv_ms, rhr_bpm, sleep_hours, sleep_score, deep_min, rem_min, bb_wake, stress_avg, resp_sleep, steps, trimp, screen_off_wib, excluded, off_wrist_sleep FROM daily_metrics WHERE date = ? LIMIT 1",
+            arrayOf(date)
+        ).use { c ->
+            if (!c.moveToFirst()) null
+            else DailyBiometricRow(
+                date = c.getString(0),
+                readiness = c.getInt(1),
+                hrvMs = c.getDouble(2),
+                rhrBpm = c.getInt(3),
+                sleepHours = c.getDouble(4),
+                sleepScore = c.getInt(5),
+                deepSleepMinutes = c.getInt(6),
+                remSleepMinutes = c.getInt(7),
+                bodyBatteryWake = c.getInt(8),
+                stressAvg = c.getInt(9),
+                respirationSleep = c.getDouble(10),
+                steps = c.getInt(11),
+                trimp = c.getDouble(12),
+                screenOffWib = c.getString(13),
+                excludedFromBaseline = c.getInt(14) == 1,
+                offWristSleep = c.getInt(15) == 1
+            )
+        }
+    }
+
     fun upsertDailyRow(row: DailyBiometricRow, isSample: Boolean = false) {
         insertDayInternal(writableDatabase, row, isSample)
+    }
+
+    fun upsertDailyRowMerged(
+        date: String,
+        isSample: Boolean = false,
+        merge: (existing: DailyBiometricRow?) -> DailyBiometricRow?
+    ): Boolean {
+        val db = writableDatabase
+        db.beginTransaction()
+        return try {
+            val existing = getDailyRowInternal(db, date)
+            val merged = merge(existing)
+            if (merged != null) {
+                insertDayInternal(db, merged, isSample)
+                db.setTransactionSuccessful()
+                true
+            } else {
+                false
+            }
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun replaceCloudJournalEvents(cloudEvents: List<JournalEventRecord>) {

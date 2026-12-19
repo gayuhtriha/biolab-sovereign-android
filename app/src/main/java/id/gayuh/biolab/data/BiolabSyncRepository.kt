@@ -1055,36 +1055,12 @@ class BiolabSyncRepository(
                         val kvState = root["biolab_kv_state"] as? JsonObject
                         var count = 0
                         recentArr?.forEach { el ->
-                            val o = (el.objOrNull ?: buildJsonObject {})
-                            val dt = o["metric_date"].strOrNull ?: return@forEach
-                            val hrv = o["hrv_overnight_ms"].doubleSafeOrNull ?: return@forEach
-                            val rhr = o["rhr_bpm"].intSafeOrNull ?: 0
-                            val slpScore = o["recovery_sleep_score"].intSafeOrNull ?: 0
-                            val rdy = o["readiness_index"].intSafeOrNull ?: 0
-                            val sm = o["summary"] as? JsonObject
-                            val slpH = sm?.get("sleep_hours").doubleSafeOrNull ?: 0.0
-                            val offWrist = slpH < 1.0
-                            val steps = sm?.get("steps").intSafeOrNull ?: 0
-                            localStore.upsertDailyRow(
-                                DailyBiometricRow(
-                                    date = dt,
-                                    readiness = rdy,
-                                    hrvMs = hrv,
-                                    rhrBpm = rhr,
-                                    sleepHours = slpH,
-                                    sleepScore = slpScore,
-                                    deepSleepMinutes = if (offWrist) 0 else (slpH * 13.0).roundToInt(),
-                                    remSleepMinutes = if (offWrist) 0 else (slpH * 13.0).roundToInt(),
-                                    bodyBatteryWake = rdy.coerceIn(0, 100),
-                                    stressAvg = 0,
-                                    respirationSleep = 0.0,
-                                    steps = steps,
-                                    trimp = 0.0,
-                                    offWristSleep = offWrist
-                                ),
-                                isSample = false
-                            )
-                            count++
+                            val o = (el.objOrNull ?: return@forEach)
+                            val dt = o["metric_date"].strOrNull?.trim()?.takeIf { it.isNotBlank() } ?: return@forEach
+                            val wrote = localStore.upsertDailyRowMerged(dt, isSample = false) { existing ->
+                                mergeDailyBiometricJson(o, existing)
+                            }
+                            if (wrote) count++
                         }
                         val latestDate = kvState?.get("metric_date").strOrNull
                             ?: recentArr?.firstOrNull().objOrNull?.get("metric_date").strOrNull
@@ -1726,11 +1702,13 @@ class BiolabSyncRepository(
             .sortedByDescending { it.key }
             .map { (ym, rows) ->
                 val validSleep = rows.filter { !it.offWristSleep && it.sleepHours >= 1.5 }
+                val validHrv = rows.filter { it.hrvMs > 0.0 }.map { it.hrvMs }
+                val validRhr = rows.filter { it.rhrBpm > 0 }.map { it.rhrBpm }
                 MonthlyMedianRow(
                     monthLabel = ym,
                     daysRecorded = rows.size,
-                    hrvMedianMs = rows.map { it.hrvMs }.average().roundToInt(),
-                    rhrMedianBpm = rows.map { it.rhrBpm }.average().roundToInt(),
+                    hrvMedianMs = if (validHrv.isNotEmpty()) validHrv.average().roundToInt() else 0,
+                    rhrMedianBpm = if (validRhr.isNotEmpty()) validRhr.average().roundToInt() else 0,
                     sleepMedianHours = if (validSleep.isNotEmpty()) ((validSleep.map { it.sleepHours }.average() * 10.0).roundToInt() / 10.0) else 0.0,
                     stepsMedian = rows.map { it.steps }.average().roundToInt(),
                     deltaLabel = "${rows.size} hari tercatat",
@@ -2112,3 +2090,57 @@ class BiolabSyncRepository(
         }
     }
 }
+
+internal fun mergeDailyBiometricJson(
+    o: JsonObject,
+    existing: DailyBiometricRow?
+): DailyBiometricRow? {
+    val dt = o["metric_date"].strOrNull?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    val sm = o["summary"] as? JsonObject
+
+    val remoteHrv = o["hrv_overnight_ms"].doubleSafeOrNull?.takeIf { it > 0.0 }
+    val remoteRhr = o["rhr_bpm"].intSafeOrNull?.takeIf { it > 0 }
+    val remoteSlpScore = o["recovery_sleep_score"].intSafeOrNull?.takeIf { it >= 0 }
+    val remoteRdy = o["readiness_index"].intSafeOrNull?.takeIf { it >= 0 }
+    val remoteSlpH = sm?.get("sleep_hours").doubleSafeOrNull?.takeIf { it >= 0.0 }
+    val remoteSteps = sm?.get("steps").intSafeOrNull?.takeIf { it >= 0 }
+
+    val slpH = remoteSlpH ?: existing?.sleepHours ?: 0.0
+    val offWrist = if (remoteSlpH != null) remoteSlpH < 1.0 else (existing?.offWristSleep ?: (slpH < 1.0))
+
+    // Anti-overwrite: jangan fabrikasi (slpH * 13.0) atau samakan bodyBatteryWake dengan readiness.
+    // Pertahankan nilai existing bila field remote absent/null; perbarui bila remote mengirim nilai eksplisit valid.
+    val deepMin = sm?.get("deep_sleep_minutes").intSafeOrNull?.takeIf { it >= 0 }
+        ?: existing?.deepSleepMinutes ?: 0
+    val remMin = sm?.get("rem_sleep_minutes").intSafeOrNull?.takeIf { it >= 0 }
+        ?: existing?.remSleepMinutes ?: 0
+    val bbWake = sm?.get("body_battery_wake").intSafeOrNull?.takeIf { it in 0..100 }
+        ?: existing?.bodyBatteryWake ?: 0
+    val stressAvg = sm?.get("stress_avg").intSafeOrNull?.takeIf { it >= 0 }
+        ?: existing?.stressAvg ?: 0
+    val respSleep = (sm?.get("sleep_respiration_avg").doubleSafeOrNull
+        ?: sm?.get("respiration_sleep").doubleSafeOrNull)?.takeIf { it >= 0.0 }
+        ?: existing?.respirationSleep ?: 0.0
+    val trimp = sm?.get("trimp").doubleSafeOrNull?.takeIf { it >= 0.0 }
+        ?: existing?.trimp ?: 0.0
+
+    return DailyBiometricRow(
+        date = dt,
+        readiness = remoteRdy ?: existing?.readiness ?: 0,
+        hrvMs = remoteHrv ?: existing?.hrvMs ?: 0.0,
+        rhrBpm = remoteRhr ?: existing?.rhrBpm ?: 0,
+        sleepHours = slpH,
+        sleepScore = remoteSlpScore ?: existing?.sleepScore ?: 0,
+        deepSleepMinutes = deepMin,
+        remSleepMinutes = remMin,
+        bodyBatteryWake = bbWake,
+        stressAvg = stressAvg,
+        respirationSleep = respSleep,
+        steps = remoteSteps ?: existing?.steps ?: 0,
+        trimp = trimp,
+        screenOffWib = existing?.screenOffWib,
+        excludedFromBaseline = existing?.excludedFromBaseline ?: false,
+        offWristSleep = offWrist
+    )
+}
+
