@@ -57,11 +57,22 @@ private fun gf1(v: Double): String = if (v.isFinite()) String.format(ID_LOC_180,
 private fun gf2(v: Double): String = if (v.isFinite()) String.format(ID_LOC_180, "%.2f", v) else "0,00"
 private fun gfInt(v: Int): String = NumberFormat.getIntegerInstance(ID_LOC_180).format(v)
 
-private fun signHmac180(secret: String, ts: Long, rawBody: String): String {
+private fun signHmacV2180(
+    secret: String,
+    method: String,
+    pathWithQuery: String,
+    ts: Long,
+    nonce: String,
+    rawBody: String
+): String {
     if (secret.isBlank()) return ""
+    val md = java.security.MessageDigest.getInstance("SHA-256")
+    val bodyHash = md.digest(rawBody.toByteArray(Charsets.UTF_8))
+        .joinToString("") { b -> (b.toInt() and 0xFF).toString(16).padStart(2, '0') }
+    val canonical = "v2\n${method.trim().uppercase()}\n${pathWithQuery.trim()}\n$ts\n${nonce.trim()}\n$bodyHash"
     val mac = Mac.getInstance("HmacSHA256")
     mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
-    return mac.doFinal("$ts.$rawBody".toByteArray(Charsets.UTF_8)).joinToString("") { b ->
+    return mac.doFinal(canonical.toByteArray(Charsets.UTF_8)).joinToString("") { b ->
         (b.toInt() and 0xFF).toString(16).padStart(2, '0')
     }
 }
@@ -489,11 +500,14 @@ private suspend fun askHomeAi180(
     val rb = Request.Builder()
         .url("${nexusUrl.trim().trimEnd('/')}/v1/biolab-chat")
         .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
-    if (syncToken.isNotBlank()) rb.header("X-Biolab-Token", syncToken)
-    else if (hmacSecret.isNotBlank()) {
+    if (hmacSecret.isNotBlank()) {
         val ts = System.currentTimeMillis()
+        val nonce = java.util.UUID.randomUUID().toString()
         rb.header("X-Nexus-Timestamp", ts.toString())
-        rb.header("X-Nexus-Signature", signHmac180(hmacSecret, ts, body))
+        rb.header("X-Nexus-Nonce", nonce)
+        rb.header("X-Nexus-Signature", signHmacV2180(hmacSecret, "POST", "/v1/biolab-chat", ts, nonce, body))
+    } else if (syncToken.isNotBlank()) {
+        rb.header("X-Biolab-Token", syncToken)
     }
     runCatching {
         http180.newCall(rb.build()).execute().use { resp ->
