@@ -24,3 +24,6 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+
+# Compile-time-only ErrorProne annotations referenced by Google Tink (security-crypto)
+-dontwarn com.google.errorprone.annotations.**
