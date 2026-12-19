@@ -839,7 +839,7 @@ class BiolabLiveSocketClient(
 
         // ROUTE 1: Tri-Core Nexus v1.5 `/v1/nexus-stream` (Used explicitly for Sidang 3-Cortex `council`)
         if (forceCouncil && vault.deviceHmacSecret.isNotEmpty()) {
-            listener.onTurnAck(turnId, "nexus_council", "claude-sonnet-5-5", "Sidang 3-Cortex v1.5", 45L)
+            listener.onTurnAck(turnId, "nexus_council", "council", "Sidang 3-Cortex", 45L)
             val streamWorked = runCatching {
                 val streamBody = buildJsonObject {
                     put("prompt", JsonPrimitive("$question\n\n[$dynamicFooter]"))
@@ -889,13 +889,21 @@ class BiolabLiveSocketClient(
                     }.trim()
                     if (combined.isBlank()) return@use false
 
-                    val lead = card["lead_model"].strOrNull ?: "claude-sonnet-5-5"
+                    val leadRaw = card["lead_model"].strOrNull?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+                    val criticRaw = card["critic_model"].strOrNull?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+                    val lead = leadRaw ?: "council"
+                    val councilBadge = when {
+                        leadRaw != null && criticRaw != null -> "Sidang ${AiTextCleaner.friendlyModelName(leadRaw)} × ${AiTextCleaner.friendlyModelName(criticRaw)}"
+                        leadRaw != null -> "Sidang ${AiTextCleaner.friendlyModelName(leadRaw)}"
+                        criticRaw != null -> "Sidang ${AiTextCleaner.friendlyModelName(criticRaw)}"
+                        else -> "Sidang 3-Cortex"
+                    }
                     val pTok = card["prompt_tokens"].intSafeOrNull
                         ?: AiTextCleaner.estimateHonestTokens(PURE_STATIC_V15_SYSTEM_PREFIX + question + dynamicFooter)
                     val cachedTok = card["cached_tokens"].intSafeOrNull ?: 0
                     val cTok = card["completion_tokens"].intSafeOrNull
                         ?: AiTextCleaner.estimateHonestTokens(combined)
-                    deliverCleanDirectAnswer(turnId, combined, lead, "Sidang Sonnet 5.5 × Sol 6.2", pTok, cachedTok, cTok, started, null)
+                    deliverCleanDirectAnswer(turnId, combined, lead, councilBadge, pTok, cachedTok, cTok, started, null)
                     true
                 }
             }.getOrDefault(false)
