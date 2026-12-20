@@ -1704,13 +1704,14 @@ class BiolabSyncRepository(
                 val validSleep = rows.filter { !it.offWristSleep && it.sleepHours >= 1.5 }
                 val validHrv = rows.filter { it.hrvMs > 0.0 }.map { it.hrvMs }
                 val validRhr = rows.filter { it.rhrBpm > 0 }.map { it.rhrBpm }
+                val validSteps = rows.filter { it.steps > 0 }.map { it.steps }
                 MonthlyMedianRow(
                     monthLabel = ym,
                     daysRecorded = rows.size,
                     hrvMedianMs = if (validHrv.isNotEmpty()) validHrv.average().roundToInt() else 0,
                     rhrMedianBpm = if (validRhr.isNotEmpty()) validRhr.average().roundToInt() else 0,
                     sleepMedianHours = if (validSleep.isNotEmpty()) ((validSleep.map { it.sleepHours }.average() * 10.0).roundToInt() / 10.0) else 0.0,
-                    stepsMedian = rows.map { it.steps }.average().roundToInt(),
+                    stepsMedian = if (validSteps.isNotEmpty()) validSteps.average().roundToInt() else 0,
                     deltaLabel = "${rows.size} hari tercatat",
                     improved = true
                 )

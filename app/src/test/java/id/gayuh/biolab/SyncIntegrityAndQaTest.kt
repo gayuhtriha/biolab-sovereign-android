@@ -2,7 +2,9 @@ package id.gayuh.biolab
 
 import id.gayuh.biolab.data.AndroidPassiveSensors
 import id.gayuh.biolab.data.DailyBiometricRow
+import id.gayuh.biolab.data.PRODUCTION_NEXUS_URL
 import id.gayuh.biolab.data.mergeDailyBiometricJson
+import id.gayuh.biolab.data.normalizeProductionNexusUrl
 import id.gayuh.biolab.network.extractDeepAccordionMarkdown
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -180,5 +182,25 @@ class SyncIntegrityAndQaTest {
             """.trimIndent()
         )
         assertEquals("fallback markdown", extractDeepAccordionMarkdown(fallbackIndex0))
+    }
+
+    @Test
+    fun normalizeProductionNexusUrlMigratesPreviewSubdomainsAndPreservesCanonicalHost() {
+        assertEquals(
+            PRODUCTION_NEXUS_URL,
+            normalizeProductionNexusUrl("https://fix-audit-tb2.tricore-nexus.pages.dev/")
+        )
+        assertEquals(
+            PRODUCTION_NEXUS_URL,
+            normalizeProductionNexusUrl("https://9a9bc4d3.tricore-nexus.pages.dev")
+        )
+        assertEquals(
+            PRODUCTION_NEXUS_URL,
+            normalizeProductionNexusUrl("   ")
+        )
+        assertEquals(
+            PRODUCTION_NEXUS_URL,
+            normalizeProductionNexusUrl("https://tricore-nexus.pages.dev/")
+        )
     }
 }
