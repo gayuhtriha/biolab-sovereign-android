@@ -32,9 +32,15 @@ class HardwareKeystoreVault(context: Context) {
     }
 
     var nexusBaseUrl: String
-        get() = prefs.getString(KEY_NEXUS_URL, "https://tricore-nexus.pages.dev")
-            ?.trim()?.trimEnd('/') ?: "https://tricore-nexus.pages.dev"
-        set(value) = prefs.edit().putString(KEY_NEXUS_URL, value.trim().trimEnd('/')).apply()
+        get() {
+            val raw = prefs.getString(KEY_NEXUS_URL, PRODUCTION_NEXUS_URL)
+            val normalized = normalizeProductionNexusUrl(raw)
+            if (raw != null && raw.trim().trimEnd('/') != normalized) {
+                prefs.edit().putString(KEY_NEXUS_URL, normalized).apply()
+            }
+            return normalized
+        }
+        set(value) = prefs.edit().putString(KEY_NEXUS_URL, normalizeProductionNexusUrl(value)).apply()
 
     var biolabWebUrl: String
         get() = prefs.getString(KEY_BIOLAB_URL, "https://gayuh-biolab.pages.dev")
@@ -250,5 +256,23 @@ class HardwareKeystoreVault(context: Context) {
         private const val KEY_CACHED_TOKENS_V151 = "cached_tokens_v151"
         private const val KEY_COMPLETION_TOKENS_V15 = "completion_tokens_v15"
         private const val KEY_COST_USD_MICROS_V15 = "cost_usd_micros_v15"
+    }
+}
+
+internal const val PRODUCTION_NEXUS_URL = "https://tricore-nexus.pages.dev"
+
+internal fun normalizeProductionNexusUrl(raw: String?): String {
+    val cleaned = raw?.trim()?.trimEnd('/').orEmpty()
+    if (cleaned.isBlank()) return PRODUCTION_NEXUS_URL
+    return try {
+        val uri = java.net.URI(cleaned)
+        val host = uri.host?.lowercase().orEmpty()
+        if (host.endsWith(".tricore-nexus.pages.dev") && host != "tricore-nexus.pages.dev") {
+            PRODUCTION_NEXUS_URL
+        } else {
+            cleaned
+        }
+    } catch (_: Exception) {
+        PRODUCTION_NEXUS_URL
     }
 }

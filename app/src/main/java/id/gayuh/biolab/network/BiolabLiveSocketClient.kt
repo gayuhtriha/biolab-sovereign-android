@@ -874,8 +874,7 @@ class BiolabLiveSocketClient(
                     val headline = surface?.get("headline").strOrNull.orEmpty()
                     val bullets = (surface?.get("bullets") as? JsonArray)
                         ?.mapNotNull { it.strOrNull }.orEmpty()
-                    val deepMd = (card["deep_layers"] as? JsonArray)?.firstOrNull().objOrNull
-                        ?.get("markdown").strOrNull.orEmpty()
+                    val deepMd = extractDeepAccordionMarkdown(card)
                     val combined = buildString {
                         if (headline.isNotBlank()) append(headline)
                         if (bullets.isNotEmpty()) {
@@ -1040,4 +1039,10 @@ class BiolabLiveSocketClient(
             else -> SemanticTone.SPORT
         }
     }
+}
+
+internal fun extractDeepAccordionMarkdown(card: JsonObject): String {
+    val layers = card["deep_layers"] as? JsonArray
+    val byType = layers?.firstOrNull { it.objOrNull?.get("type").strOrNull == "DEEP_ACCORDION" }
+    return (byType ?: layers?.firstOrNull()).objOrNull?.get("markdown").strOrNull.orEmpty()
 }
